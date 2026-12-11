@@ -59,7 +59,7 @@ jobs:
             cmake_extra: ''
             expect_arch: ''
             can_run: true
-          - os: macos-14
+          - os: macos-15
             name: macos-arm64
             ext: ''
             archive: tar.gz
