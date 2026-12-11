@@ -101,6 +101,7 @@
 #include <vector>
 #include <stack>
 #include <set>
+#include <memory>
 
 namespace CppTime
 {
@@ -156,41 +157,57 @@ class Timer
 {
 	using scoped_m = std::unique_lock<std::mutex>;
 
-	// Thread and locking variables.
-	std::mutex m;
-	std::condition_variable cond;
+	// Local change: everything the worker thread touches lives in a State
+	// that the thread co-owns through a shared_ptr. A timer callback runs ON
+	// the worker thread, and a callback may destroy the Timer (JsonMaker::
+	// completed() and GameMng::stopTicking() both do, when a run finishes
+	// inside a tick). The destructor then cannot join -- that is joining
+	// ourselves, EDEADLK, which std::thread turns into an uncaught exception
+	// -- so it detaches. The earlier fix stopped there, but run() went on to
+	// re-lock the mutex of the freed Timer once the callback returned: an
+	// uncaught std::system_error from mutex::lock, i.e. an abort. MoonRiver
+	// died that way right after "jsonMaker.completedTask" when
+	// adding an engine. With the State kept alive by the thread itself, run()
+	// sees `done` on that same lock and returns without touching the Timer.
+	struct State {
+		std::mutex m;
+		std::condition_variable cond;
+
+		// Use to terminate the timer thread.
+		bool done = false;
+
+		// The vector that holds all active events.
+		std::vector<detail::Event> events;
+		// Sorted queue that has the next timeout at its top.
+		std::multiset<detail::Time_event> time_events;
+
+		// A list of ids to be re-used. If possible, ids are used from this pool.
+		std::stack<CppTime::timer_id> free_ids;
+	};
+
+	std::shared_ptr<State> s;
 	std::thread worker;
 
-	// Use to terminate the timer thread.
-	bool done = false;
-
-	// The vector that holds all active events.
-	std::vector<detail::Event> events;
-	// Sorted queue that has the next timeout at its top.
-	std::multiset<detail::Time_event> time_events;
-
-	// A list of ids to be re-used. If possible, ids are used from this pool.
-	std::stack<CppTime::timer_id> free_ids;
-
 public:
-	Timer() : m{}, cond{}, worker{}, events{}, time_events{}, free_ids{}
+	Timer() : s{std::make_shared<State>()}, worker{}
 	{
-		scoped_m lock(m);
-		done = false;
-		worker = std::thread([this]{ run(); });
+		worker = std::thread([state = s]{ run(state); });
 	}
 
 	~Timer()
 	{
-		scoped_m lock(m);
-		done = true;
+		scoped_m lock(s->m);
+		s->done = true;
 		lock.unlock();
-		cond.notify_all();
-		worker.join();
-		events.clear();
-		time_events.clear();
-		while(!free_ids.empty()) {
-			free_ids.pop();
+		s->cond.notify_all();
+		if(worker.get_id() == std::this_thread::get_id()) {
+			// Called from a callback: the worker still holds the State and
+			// frees it when it returns. Do not clear the events here -- one of
+			// them is the callback that is running.
+			worker.detach();
+		}
+		else if(worker.joinable()) {
+			worker.join();
 		}
 	}
 
@@ -204,23 +221,23 @@ public:
 	timer_id add(
 	    const timestamp &when, handler_t &&handler, const duration &period = duration::zero())
 	{
-		scoped_m lock(m);
+		scoped_m lock(s->m);
 		timer_id id = 0;
 		// Add a new event. Prefer an existing and free id. If none is available, add
 		// a new one.
-		if(free_ids.empty()) {
-			id = events.size();
+		if(s->free_ids.empty()) {
+			id = s->events.size();
 			detail::Event e(id, when, period, std::move(handler));
-			events.push_back(std::move(e));
+			s->events.push_back(std::move(e));
 		} else {
-			id = free_ids.top();
-			free_ids.pop();
+			id = s->free_ids.top();
+			s->free_ids.pop();
 			detail::Event e(id, when, period, std::move(handler));
-			events[id] = std::move(e);
+			s->events[id] = std::move(e);
 		}
-		time_events.insert(detail::Time_event{when, id});
+		s->time_events.insert(detail::Time_event{when, id});
 		lock.unlock();
-		cond.notify_all();
+		s->cond.notify_all();
 		return id;
 	}
 
@@ -250,56 +267,66 @@ public:
 	 */
 	bool remove(timer_id id)
 	{
-		scoped_m lock(m);
-		if(events.size() == 0 || events.size() < id) {
+		scoped_m lock(s->m);
+		// <= not <: an id equal to events.size() is one past the end, and the
+		// original `<` let it through to events[id].valid = false.
+		if(s->events.size() == 0 || s->events.size() <= id) {
 			return false;
 		}
-		events[id].valid = false;
-		auto it = std::find_if(time_events.begin(), time_events.end(),
+		s->events[id].valid = false;
+		auto it = std::find_if(s->time_events.begin(), s->time_events.end(),
 		    [&](const detail::Time_event &te) { return te.ref == id; });
-		if(it != time_events.end()) {
-			free_ids.push(it->ref);
-			time_events.erase(it);
+		if(it != s->time_events.end()) {
+			s->free_ids.push(it->ref);
+			s->time_events.erase(it);
 		}
 		lock.unlock();
-		cond.notify_all();
+		s->cond.notify_all();
 		return true;
 	}
 
 private:
-	void run()
+	// Static, and given its own reference to the State: it must not touch the
+	// Timer object, which a callback may have destroyed (see State).
+	static void run(std::shared_ptr<State> state)
 	{
-		scoped_m lock(m);
+		State &st = *state;
+		scoped_m lock(st.m);
 
-		while(!done) {
+		while(!st.done) {
 
-			if(time_events.empty()) {
+			if(st.time_events.empty()) {
 				// Wait for work
-				cond.wait(lock);
+				st.cond.wait(lock);
 			} else {
-				detail::Time_event te = *time_events.begin();
+				detail::Time_event te = *st.time_events.begin();
 				if(CppTime::clock::now() >= te.next) {
 
 					// Remove time event
-					time_events.erase(time_events.begin());
+					st.time_events.erase(st.time_events.begin());
 
 					// Invoke the handler
 					lock.unlock();
-					events[te.ref].handler(te.ref);
+					st.events[te.ref].handler(te.ref);
 					lock.lock();
 
-					if(events[te.ref].valid && events[te.ref].period.count() > 0) {
+					if(st.done) {
+						// The callback destroyed the Timer.
+						break;
+					}
+
+					if(st.events[te.ref].valid && st.events[te.ref].period.count() > 0) {
 						// The event is valid and a periodic timer.
-						te.next += events[te.ref].period;
-						time_events.insert(te);
+						te.next += st.events[te.ref].period;
+						st.time_events.insert(te);
 					} else {
 						// The event is either no longer valid because it was removed in the
 						// callback, or it is a one-shot timer.
-						events[te.ref].valid = false;
-						free_ids.push(te.ref);
+						st.events[te.ref].valid = false;
+						st.free_ids.push(te.ref);
 					}
 				} else {
-					cond.wait_until(lock, te.next);
+					st.cond.wait_until(lock, te.next);
 				}
 			}
 		}

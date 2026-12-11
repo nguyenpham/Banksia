@@ -1,0 +1,241 @@
+name: release
+
+# Build the two binaries on every platform we support, prove they are what they
+# claim to be, and publish them as a GitHub release.
+#
+# Triggered by pushing a tag like v4.0, or by hand from the Actions tab. The
+# manual path builds and uploads artifacts but publishes no release, so the
+# pipeline can be exercised without creating one.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Four legs, two of them macOS, and both of those on Apple silicon.
+  #
+  # The history is worth keeping, because each shape failed for its own reason:
+  #
+  #   macos-13 (Intel)   never got a runner at all -- still queued after five
+  #                      hours. GitHub has been retiring the Intel macOS
+  #                      runners, so the label has no capacity. Since the
+  #                      publish job declares `needs: build`, and `needs` waits
+  #                      for every leg of a matrix, that one dead leg stopped
+  #                      the release being cut even though a working macOS
+  #                      binary had already been built beside it.
+  #
+  #   universal binary   compiles every translation unit twice, and macos-14
+  #                      has 3 cores against Linux's 4. arm64 alone took 34
+  #                      minutes; the universal build was still inside its
+  #                      Build step when the 90-minute timeout cancelled it.
+  #
+  # So: one job per architecture, both on macos-14, running at the same time.
+  # Wall clock is one build rather than two in series, nothing depends on a
+  # retired runner class, and users download half as much.
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false        # one platform failing should not hide the others
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            name: linux-x64
+            ext: ''
+            archive: tar.gz
+            cmake_extra: ''
+            expect_arch: ''
+            can_run: true
+          - os: windows-2022
+            name: windows-x64
+            ext: '.exe'
+            archive: zip
+            cmake_extra: ''
+            expect_arch: ''
+            can_run: true
+          - os: macos-14
+            name: macos-arm64
+            ext: ''
+            archive: tar.gz
+            cmake_extra: ''
+            expect_arch: arm64
+            can_run: true
+          # There is deliberately NO Intel macOS binary. Three routes to one
+          # were tried and all three failed, while arm64 takes four minutes:
+          #
+          #   macos-13 native      no runner at all; still queued after 5 hours.
+          #                        GitHub is retiring the Intel macOS runners.
+          #   universal binary     cancelled by the 90-minute timeout, still
+          #                        inside Build.
+          #   x86_64 cross-compile got as far as "Built target banksia-xq" and
+          #                        then hung for two hours on a final
+          #                        compilation unit of the chess target -- no
+          #                        Linking line was ever reached. Root cause not
+          #                        established; only isolated to that point.
+          #
+          # Apple stopped selling Intel Macs in 2023 and current macOS has
+          # dropped them, so this is a defensible place to stop. Anyone on an
+          # Intel Mac can build from source: the project needs only CMake and a
+          # C++20 compiler, with no dependencies to satisfy first.
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release ${{ matrix.cmake_extra }}
+
+      # An explicit job count, NOT a bare --parallel.
+      #
+      # "--parallel" with no number means "the native build tool's default",
+      # and for GNU Make a bare -j is UNLIMITED. The first Linux attempt
+      # launched 29 compilations inside the first 0.56 s on a 4-vCPU runner,
+      # climbed until the OOM killer took the whole build, and reported exit
+      # 137 after sitting at 98% for twelve minutes.
+      #
+      # It was not the SQLite amalgamation, the obvious suspect at 253k lines:
+      # measured locally it takes 42 s at -O3 against 18 s at -O1, slow but
+      # nowhere near twelve minutes. The parallelism was the whole cause.
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      # install() puts both binaries in stage/bin whatever the generator did,
+      # which keeps this step identical on the multi-config Windows generator
+      # and the single-config Unix ones.
+      - name: Stage
+        run: cmake --install build --config Release --prefix stage
+
+      - name: Self-test
+        if: matrix.can_run
+        shell: bash
+        run: |
+          set -e
+          ./stage/bin/banksia${{ matrix.ext }} -self-test
+          ./stage/bin/banksia-xq${{ matrix.ext }} -self-test
+
+      # A cross-compiled binary that silently came out as the host
+      # architecture would pass every other step on this runner, and an Intel
+      # Mac user would be the one to discover it. lipo is the only thing that
+      # can tell, so it is asserted rather than assumed.
+      - name: Architecture is what was asked for
+        if: matrix.expect_arch != ''
+        shell: bash
+        run: |
+          set -e
+          for exe in banksia banksia-xq; do
+            archs=$(lipo -archs "./stage/bin/$exe")
+            echo "$exe: $archs"
+            case " $archs " in
+              *" ${{ matrix.expect_arch }} "*) ;;
+              *) echo "::error::$exe is [$archs], expected ${{ matrix.expect_arch }}"; exit 1 ;;
+            esac
+          done
+
+      # The binaries used to carry a hand-written version string that had
+      # drifted from the one in CMakeLists.txt -- the project said 4.0.0 while
+      # every binary reported 3.1.1. CMake is the only source now, and this
+      # makes a mismatch fail the build instead of shipping.
+      - name: Version matches the project
+        if: matrix.can_run
+        shell: bash
+        run: |
+          set -e
+          # Anchored to a standalone VERSION line. An unanchored pattern matches
+          # cmake_minimum_required(VERSION 3.16) first and checks 3.16 instead.
+          expected=$(sed -n 's/^[[:space:]]*VERSION \([0-9][0-9.]*\)[[:space:]]*$/\1/p' CMakeLists.txt | head -1)
+          echo "CMakeLists.txt version: $expected"
+          for exe in banksia banksia-xq; do
+            # It prints its banner and exits 1 when given nothing to do, so the
+            # non-zero status is expected here and must not fail the step.
+            banner=$(./stage/bin/$exe${{ matrix.ext }} 2>&1 || true)
+            reported=$(printf '%s' "$banner" | sed -n 's/.*version \([0-9][0-9.]*\).*/\1/p' | head -1)
+            echo "$exe reports: $reported"
+            if [ "$reported" != "$expected" ]; then
+              echo "::error::$exe reports $reported but the project is $expected"
+              exit 1
+            fi
+          done
+
+      # And if this was a tag build, the tag has to agree too.
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -e
+          tag="${GITHUB_REF_NAME#v}"
+          proj=$(sed -n 's/^[[:space:]]*VERSION \([0-9][0-9.]*\)[[:space:]]*$/\1/p' CMakeLists.txt | head -1)
+          # v4.0 is allowed to name project version 4.0.0
+          case "$proj" in
+            "$tag"|"$tag".0) echo "tag $GITHUB_REF_NAME matches project $proj" ;;
+            *) echo "::error::tag $GITHUB_REF_NAME does not match project version $proj"; exit 1 ;;
+          esac
+
+      - name: Package
+        shell: bash
+        run: |
+          set -e
+          dir="banksia-${{ github.ref_name }}-${{ matrix.name }}"
+          mkdir -p "$dir"
+          cp stage/bin/banksia${{ matrix.ext }} stage/bin/banksia-xq${{ matrix.ext }} "$dir"/
+          cp LICENSE README.md "$dir"/
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            7z a -tzip "$dir.zip" "$dir" >/dev/null
+          else
+            tar czf "$dir.tar.gz" "$dir"
+          fi
+          ls -la banksia-*.*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            banksia-*.tar.gz
+            banksia-*.zip
+          if-no-files-found: error
+
+  release:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: List what will be published
+        run: ls -la dist
+
+      # gh is preinstalled on the runner, so no third-party action is needed.
+      #
+      # Create the release when absent, add to it when present: a plain
+      # `gh release create` fails outright on a tag that already has a release,
+      # which is exactly the state after a partial run -- and a partial run is
+      # when the missing assets most need adding.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag="${{ github.ref_name }}"
+          repo="${{ github.repository }}"
+          if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+            echo "release $tag exists; uploading assets into it"
+            gh release upload "$tag" dist/* --repo "$repo" --clobber
+          else
+            echo "creating release $tag"
+            gh release create "$tag" dist/* --repo "$repo" \
+              --title "Banksia $tag" --generate-notes
+          fi
+          echo "--- assets now on the release ---"
+          gh release view "$tag" --repo "$repo" --json assets \
+            --jq '.assets[] | "  \(.name)  \(.size) bytes"'

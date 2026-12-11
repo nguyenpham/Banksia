@@ -39,7 +39,7 @@ namespace Tablebase {
     typedef int int32_t;
     typedef long long int64_t;
 #endif
-    
+
 #define TB_MAX_MOVES                (192+1)
 #define TB_MAX_PLY                  256
 #define TB_CASTLING_K               0x1     /* White king-side. */
@@ -53,14 +53,65 @@ namespace Tablebase {
 #define TB_GET_WDL(_res)                        \
 (((_res) & TB_RESULT_WDL_MASK) >> TB_RESULT_WDL_SHIFT)
 #define TB_RESULT_FAILED            0xFFFFFFFF
-    
+
+// 0, 1, 2 bits for 3 kinds
+#define TBFlag_exist            (1 << 0)
+
+#define TBFlag_checksum_checked (1 << 1)
+#define TBFlag_checksum_good    (1 << 2)
+#define TBFlag_checksum_bad     (1 << 3)
+
+#define TBFlag_selected         (1 << 4)
+#define TBFlag_downloading      (1 << 5)
+
+#define TBFlag_all_checked      (TBFlag_checksum_checked << 16 | TBFlag_checksum_checked)
+#define TBFlag_all_good         (TBFlag_checksum_good << 16 | TBFlag_checksum_good)
+#define TBFlag_all_bad          (TBFlag_checksum_bad << 16 | TBFlag_checksum_bad)
+#define TBFlag_all_exist        (TBFlag_exist << 16 | TBFlag_exist)
+#define TBFlag_all_downloading  (TBFlag_downloading << 16 | TBFlag_downloading)
+
+//const int SyzygyInfoRecFlag_exist_w = 1 << 0;
+//const int SyzygyInfoRecFlag_exist_z = 1 << 1;
+//const int SyzygyInfoRecFlag_selected = 1 << 2;
+
+#ifndef _WIN32
+#define SEP_CHAR ':'
+#else
+#define SEP_CHAR ';'
+#endif
+
+class SyzygyInfoRec {
+public:
+    std::string name;
+    int flag = 0;
+    uint64_t size = 0;
+};
+
+    extern std::vector<SyzygyInfoRec> syzygyInfoVec;
+    extern std::vector<std::string> syzygyPathVec;
+    extern std::vector<SyzygyInfoRec> syzygyAllVec;
+//    extern std::vector<std::string> syzygyNameVec;
+
+    //extern std::vector<std::pair<std::string, int64_t>> syzygyFileVec;
+    //extern std::vector<std::string> syzygyMissingFileVec;
+    extern int numWdl, numDtm, numDtz;
+    extern int missingCnt, fileCnt, endgameCnt;
+
+    void syzygyAllVec_addFlag(int);
+    void syzygyAllVec_clearFlag(int);
+    void syzygyAllVec_addFlagWithName(const std::string&, int);
+    void syzygyAllVec_clearFlagWithName(const std::string&, int);
+
     class SyzygyTablebase
     {
     public:
         static int TB_LARGEST;
-        
+        static int probe_wdl_hit;
+
         static std::string toString();
-        
+
+        static void updateChecksum(const std::string& fileName, bool good);
+
         /*
          * Initialize the tablebase.
          *
@@ -74,12 +125,35 @@ namespace Tablebase {
          *   and TB_LARGEST is set to zero.
          */
         static bool tb_init(const std::string& path);
-        
+        static SyzygyInfoRec tbInit(const std::string& path);
+
         /*
          * Free any resources allocated by tb_init
          */
         static void tb_free(void);
-        
+
+        /*
+         * Unmap every currently mapped tablebase table, without forgetting
+         * which tablebases exist. Tables are re-mapped on demand by the next
+         * probe, so this is safe to call at any time -- e.g. when the app goes
+         * idle, a tournament finishes, or the system reports memory pressure.
+         */
+        static void tb_release_memory(void);
+
+        /*
+         * Cap how many tables may stay memory-mapped at once. When the cap is
+         * exceeded, the least recently used tables are unmapped. Pass <= 0 to
+         * disable the cap (original Fathom behaviour: nothing is ever
+         * released). Default is TB_MAX_MAPPED_TABLES.
+         */
+        static void tb_set_max_mapped_tables(int n);
+
+        /*
+         * Number of tables currently mapped. Diagnostics only.
+         */
+        static int tb_mapped_table_count(void);
+
+
         /*
          * Probe the Distance-To-Zero (DTZ) table.
          *
@@ -146,7 +220,6 @@ namespace Tablebase {
                                       _bishops, _knights, _pawns, _rule50, _ep, _turn, _results);
         }
         
-    private:
         /*
          * Use the DTZ tables to rank and score all root moves.
          * INPUT: as for tb_probe_root
@@ -158,7 +231,7 @@ namespace Tablebase {
          *   non-zero if ok, 0 means not all probes were successful
          *
          */
-        int tb_probe_root_dtz(
+        static int tb_probe_root_dtz(
                               uint64_t _white,
                               uint64_t _black,
                               uint64_t _kings,
@@ -175,6 +248,7 @@ namespace Tablebase {
                               bool useRule50,
                               struct TbRootMoves *_results);
         
+    private:
         /*
          // Use the WDL tables to rank and score all root moves.
          // This is a fallback for the case that some or all DTZ tables are missing.
@@ -203,7 +277,7 @@ namespace Tablebase {
                               struct TbRootMoves *_results);
         
         static void init_tb(const std::string& str);
-        
+
         static unsigned tb_probe_wdl_impl(
                                           uint64_t _white,
                                           uint64_t _black,

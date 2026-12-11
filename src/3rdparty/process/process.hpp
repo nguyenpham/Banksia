@@ -16,7 +16,8 @@ namespace TinyProcessLib {
 struct Config {
   /// Buffer size for reading stdout and stderr. Default is 131072 (128 kB).
   std::size_t buffer_size = 131072;
-  /// Set to true to inherit file descriptors from parent process. Default is false. Only supported on Unix-like systems.
+  /// Set to true to inherit file descriptors from parent process. Default is false.
+  /// On Windows: has no effect unless read_stdout==nullptr, read_stderr==nullptr and open_stdin==false.
   bool inherit_file_descriptors = false;
 };
 
@@ -48,8 +49,12 @@ private:
     id_type id;
 #ifdef _WIN32
     void *handle;
+    /// GetLastError() of a CreateProcess that failed (ERROR_EXE_MACHINE_TYPE_MISMATCH,
+    /// ERROR_BAD_EXE_FORMAT, ERROR_FILE_NOT_FOUND...), 0 when the process started.
+    unsigned long open_error{0};
 #else
     int exit_status{-1};
+    int term_signal{0}; /// signal that killed the process, 0 if it exited by itself
 #endif
   };
 
@@ -98,6 +103,18 @@ public:
   id_type get_id() const noexcept;
   /// Wait until process is finished, and return exit status.
   int get_exit_status() noexcept;
+  /// Signal that terminated the process (SIGBUS, SIGSEGV...), 0 if none or on Windows. Valid after get_exit_status().
+  int get_term_signal() const noexcept;
+
+  /// Why the process could not be started: on Windows the GetLastError() of CreateProcess,
+  /// 0 when it started (and always 0 elsewhere).
+  unsigned long get_open_error() const noexcept {
+#ifdef _WIN32
+    return data.open_error;
+#else
+    return 0;
+#endif
+  }
   /// If process is finished, returns true and sets the exit status. Returns false otherwise.
   bool try_get_exit_status(int &exit_status) noexcept;
   /// Write to stdin.

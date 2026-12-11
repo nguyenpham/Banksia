@@ -1,0 +1,115 @@
+[
+    {
+        "comment" : "A UCI engine with a few options set. Only 'value' matters when Banksia sends an option; the other fields describe the engine's own declaration and are ignored if wrong.",
+        "app" : {
+            "name" : "stockfish",
+            "protocol" : "uci",
+            "command" : "engines/stockfish",
+            "working folder" : "engines"
+        },
+        "options" : [
+            {
+                "name" : "Hash",
+                "type" : "spin",
+                "value" : 128,
+                "default" : 16,
+                "min" : 1,
+                "max" : 33554432
+            },
+            {
+                "name" : "Threads",
+                "type" : "spin",
+                "value" : 1,
+                "default" : 1,
+                "min" : 1,
+                "max" : 1024
+            },
+            {
+                "name" : "Ponder",
+                "type" : "check",
+                "value" : false,
+                "default" : false
+            },
+            {
+                "comment" : "Set 'overridable' false to protect an option from the tournament's 'override options' block.",
+                "name" : "SyzygyPath",
+                "type" : "string",
+                "value" : "",
+                "default" : "",
+                "overridable" : false
+            }
+        ]
+    },
+
+    {
+        "comment" : "The same binary entered twice, under two names, is how a self-test is set up: an engine can then play its own build with different options.",
+        "app" : {
+            "name" : "stockfish-1thread",
+            "protocol" : "uci",
+            "command" : "engines/stockfish",
+            "working folder" : "engines"
+        },
+        "options" : [
+            {
+                "name" : "Threads",
+                "type" : "spin",
+                "value" : 1,
+                "default" : 1,
+                "min" : 1,
+                "max" : 1024
+            }
+        ]
+    },
+
+    {
+        "comment" : "A WinBoard/XBoard engine. Banksia speaks the protocol; nothing else changes.",
+        "app" : {
+            "name" : "crafty",
+            "protocol" : "wb",
+            "command" : "engines/crafty",
+            "working folder" : "engines"
+        },
+        "options" : [
+            {
+                "name" : "cores",
+                "type" : "spin",
+                "value" : 1,
+                "default" : 1,
+                "min" : 1,
+                "max" : 1024
+            },
+            {
+                "name" : "memory",
+                "type" : "spin",
+                "value" : 64,
+                "default" : 1,
+                "min" : 1,
+                "max" : 4096
+            }
+        ]
+    },
+
+    {
+        "comment" : "An engine that needs command-line arguments, and one that must not be asked to ponder.",
+        "app" : {
+            "name" : "lc0",
+            "protocol" : "uci",
+            "command" : "engines/lc0",
+            "working folder" : "engines",
+            "arguments" : [ "--weights=engines/weights.pb.gz" ],
+            "ponderable" : false,
+            "gpu" : true
+        }
+    },
+
+    {
+        "comment" : "An engine launched through an interpreter: 'command' is the interpreter, the script goes in 'arguments'.",
+        "app" : {
+            "name" : "python-engine",
+            "protocol" : "uci",
+            "command" : "python3",
+            "arguments" : [ "engines/my_engine.py" ],
+            "working folder" : "."
+        }
+    }
+]

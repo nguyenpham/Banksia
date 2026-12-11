@@ -1,710 +1,522 @@
 /*
- This file is part of Banksia.
- 
- Copyright (c) 2019 Nguyen Hong Pham
- 
- Permission is hereby granted, free of charge, to any person obtaining a copy
- of this software and associated documentation files (the "Software"), to deal
- in the Software without restriction, including without limitation the rights
- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- copies of the Software, and to permit persons to whom the Software is
- furnished to do so, subject to the following conditions:
- 
- The above copyright notice and this permission notice shall be included in all
- copies or substantial portions of the Software.
- 
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- SOFTWARE.
+ This file is part of Banksia, a chess and xiangqi tournament manager.
+
+ Copyright (c) 2019-2026 Nguyen Hong Pham (github@nguyenpham)
+
+ Banksia is free software: you can redistribute it and/or modify it under the
+ terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+
+ Banksia is distributed in the hope that it will be useful, but WITHOUT ANY
+ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+ A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License along with
+ this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-
-#include <cstdarg>
-#include <regex>
-#include <fstream>
-#include <iomanip> // for setfill, setw
-
-// for scaning files from a given path
-#ifdef _WIN32
-
-#include <windows.h>
-#include <direct.h>
-#include <stdlib.h> // for full path
-
-#include <tlhelp32.h> // for isRunning
-
-#else
-
-#include <glob.h>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-#include <sys/types.h>
-#include <signal.h>
-
-#ifdef MACOS
-#include <sys/param.h>
-#include <sys/sysctl.h>
-#endif
-
-#if defined(BSD)
-#include <sys/sysctl.h>
-#endif
-
-#endif
-
+#include <atomic>
+#include <cstring>
+#include <iomanip>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+#include <mutex>
+#include <sstream>
 
 #include "comm.h"
 
+#if defined(_WIN32)
+extern "C" __declspec(dllimport) int __stdcall GetSystemMetrics(int nIndex);
+#endif
+
 namespace banksia {
-    
-    const char* BANKSIA_VERSION = "3.1.5";
-    bool banksiaVerbose = true;
+
+    /// CMake passes the project version as APP_VERSION, the same way it passes
+    /// APP_NAME: one source of truth, so a release cannot ship binaries that
+    /// disagree with their own tag.
+    ///
+    /// Guarded because Banksia GUI compiles this same file and defines
+    /// APP_NAME but not APP_VERSION.
+#ifdef APP_VERSION
+    const char* BANKSIA_VERSION = APP_VERSION;
+#else
+    const char* BANKSIA_VERSION = "4.0";
+#endif
+
+    std::string getVersion()
+    {
+        return BANKSIA_VERSION;
+    }
+
+    std::string getAppName()
+    {
+        return APP_NAME;
+    }
+
+    static std::atomic<bool> systemShuttingDown{false};
+
+    void setSystemShuttingDown()
+    {
+        systemShuttingDown.store(true);
+    }
+
+    bool isSystemShuttingDown()
+    {
+        if (systemShuttingDown.load()) return true;
+#if defined(_WIN32)
+        /// SM_SHUTTINGDOWN (0x2000): nonzero while the current session is shutting down. Declared here so
+        /// this file does not pull in <windows.h> (its min / max macros); user32 is linked by default.
+        if (GetSystemMetrics(0x2000) != 0) {
+            systemShuttingDown.store(true);
+            return true;
+        }
+#endif
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    //  Process-wide settings
+    // ------------------------------------------------------------------------
+
+    bool banksiaVerbose = false;
     bool profileMode = false;
+    bool consoleMode = false;
 
-    extern const char* pieceTypeName;
-    extern const char* reasonStrings[12];
-    extern const char* resultStrings[5];
-    extern const char* sideStrings[4];
-    extern const char* shortSideStrings[4];
 
-    const char* pieceTypeName = ".kqrbnp";
-    const char* reasonStrings[] = {
-        "*", "mate", "stalemate", "repetition", "resign", "fifty moves", "insufficient material", "illegal move", "timeout", "adjudication", "crash", nullptr
+#ifdef _BANKSIA_
+    ChessVariant chessVariant = ChessVariant::standard;
+#else
+    ChessVariant chessVariant = ChessVariant::xq;
+#endif
+
+    MoveFormat moveFormat(FENCharactorSet::standard, false);
+
+    /// UCCI is the default standard for the xiangqi products.
+    MoveFormat moveFormat_ucci(FENCharactorSet::standard, false);
+    MoveFormat moveFormat_wiki(FENCharactorSet::set2, false);
+
+    bool pvHistoryWanted()
+    {
+        /// The GUI shows principal variations in the eval table, the chart, the
+        /// coach and the puzzle analyser, so it always wants them. Only console
+        /// runs can skip the work, and only when the comment format cannot
+        /// print a PV.
+        return !consoleMode;
+    }
+
+    static const char* pieceTypeName = ".kqrbnpx";
+
+    static const char* xqPieceTypeNames[2] = {
+        ".kabrcnpx", // standard Bishop/kNight
+        ".kaerchpx" // set 2, Elephant, Horse
     };
-    
+
+    const char* reasonStrings[] = { "*",
+                                    "mate",
+                                    "stalemate",
+                                    "repetition",
+                                    "resign",
+                                    "fifty moves",
+                                    "insufficient material",
+                                    "illegal move",
+                                    "timeout",
+                                    "adjudication by lengths",
+                                    "adjudication by egtb",
+                                    "adjudication by online egtb",
+                                    "adjudication by engines' scores",
+                                    "adjudication by human",
+                                    "perpetual chase",
+                                    "both perpetual chases",
+                                    "extra comment",
+                                    "crash",
+                                    "abort",
+                                    nullptr };
+
     // noresult, win, draw, loss
-    const char* resultStrings[] = {
-        "*", "1-0", "1/2-1/2", "0-1", nullptr
+    static const char* resultStrings[] = { "*", "1-0", "1/2-1/2", "0-1", nullptr };
+    static const char* resultStrings_short[] = { "*", "1-0", "0.5", "0-1", nullptr };
+
+    static const char* sideStrings[] = { "black", "white", "none", nullptr };
+    static const char* shortSideStrings[] = { "b", "w", "n", nullptr };
+
+    static const char* variantStrings[] = { "xiangqi", "jieqi", "standard", "chess960", "unknown", nullptr };
+
+    // ------------------------------------------------------------------------
+    //  Starting positions
+    // ------------------------------------------------------------------------
+
+    /// Indexed by ChessVariant, so the order must match types.h exactly:
+    /// xq, jieqi, standard, chess960, none.
+    static const char* originFens[]
+            = { /// Xq, Jieqi -> UCCI
+                "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1",
+                "xxxxkxxxx/9/1x5x1/x1x1x1x1x/9/9/X1X1X1X1X/1X5X1/9/XXXXKXXXX w - - 0 1",
+
+                /// Chess, Chess960
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq",
+                "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq",
+
+                /// none -- a real entry, not padding, so getOriginFen(ChessVariant::none)
+                /// stays inside this array.
+                ""
+              };
+
+    /// The xiangqi start position written with the Betza/wiki piece letters.
+    /// Used only by the xiangqi build, which is why a chess-target warning
+    /// calls it unused.
+#ifdef _XIANGQI_
+    [[maybe_unused]] static const char* originFen_wiki
+            = "rheakaehr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RHEAKAEHR w - - 0 1";
+#endif
+
+    /// Zobrist key of each starting position, same order. Only xiangqi's is a
+    /// real key; the chess entries are placeholders that no caller compares
+    /// against, and the array simply ended before `none` -- so asking for the
+    /// key of the last variant read past it.
+    static const u64 originHashKeys[] = {
+        138564303962928357ULL, /// xq, from the table in xq/xq_hash.cpp
+        1, /// jieqi
+        1, /// standard
+        1, /// chess960
+        0 /// none
     };
 
-    const char* sideStrings[] = {
-        "black", "white", "none", nullptr
-    };
-    const char* shortSideStrings[] = {
-        "b", "w", "n", nullptr
+    /// The position a cleared board shows: the two kings and nothing else.
+    /// Same order again.
+    static const char* emptyFens[] = {
+        "4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1", /// xq
+        "4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1", /// jieqi
+        "8/8/8/8/8/8/8/8 w KQkq", /// standard
+        "8/8/8/8/8/8/8/8 w KQkq", /// chess960
+        "8/8/8/8/8/8/8/8 w KQkq" /// none
     };
 
-    static std::mutex consoleMutex;
-    
-    std::string resultType2String(ResultType type) {
+    static constexpr int variantCount = static_cast<int>(ChessVariant::none) + 1;
+
+    static_assert(sizeof(originFens) / sizeof(originFens[0]) == variantCount,
+                  "originFens must have one entry per ChessVariant");
+    static_assert(sizeof(originHashKeys) / sizeof(originHashKeys[0]) == variantCount,
+                  "originHashKeys must have one entry per ChessVariant");
+    static_assert(sizeof(emptyFens) / sizeof(emptyFens[0]) == variantCount,
+                  "emptyFens must have one entry per ChessVariant");
+
+    std::string getOriginFen(ChessVariant variant)
+    {
+        auto idx = static_cast<int>(variant);
+        if (idx < 0 || idx >= variantCount) {
+            return "";
+        }
+#ifdef _XIANGQI_
+        if (variant == ChessVariant::xq && moveFormat.charSet == FENCharactorSet::set2) {
+            return originFen_wiki;
+        }
+#endif
+        return originFens[idx];
+    }
+
+    std::string getEmptyFen(ChessVariant variant)
+    {
+        auto idx = static_cast<int>(variant);
+        if (idx < 0 || idx >= variantCount) {
+            return "";
+        }
+        return emptyFens[idx];
+    }
+
+    u64 getOriginHashKey(ChessVariant variant)
+    {
+        auto idx = static_cast<int>(variant);
+        if (idx < 0 || idx >= variantCount) {
+            return 0;
+        }
+        return originHashKeys[idx];
+    }
+
+    // ------------------------------------------------------------------------
+    //  Variant families
+    // ------------------------------------------------------------------------
+
+    bool isVariantValid(ChessVariant variant)
+    {
+        switch (variant) {
+#ifdef _XIANGQI_
+            case ChessVariant::xq:
+            case ChessVariant::jieqi:
+                return true;
+#endif
+
+#ifdef _CHESS_
+            case ChessVariant::standard:
+            case ChessVariant::chess960:
+                return true;
+#endif
+
+            default:
+                return false;
+        }
+    }
+
+    bool isChessFamily(ChessVariant variant)
+    {
+        return variant == ChessVariant::standard || variant == ChessVariant::chess960;
+    }
+
+    bool isXqFamily(ChessVariant variant)
+    {
+        return variant == ChessVariant::xq || variant == ChessVariant::jieqi;
+    }
+
+    // ------------------------------------------------------------------------
+    //  Board vocabulary
+    // ------------------------------------------------------------------------
+
+    char chessPieceType2Char(int pieceType)
+    {
+        return pieceTypeName[pieceType];
+    }
+
+    int chessCharactorToPieceType(char ch)
+    {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch += 'a' - 'A';
+        }
+        const char* p = strchr(pieceTypeName, ch);
+        if (p != nullptr) {
+            return static_cast<int>(p - pieceTypeName);
+        }
+        return EMPTY;
+    }
+
+    int chessCoordinateStringToPos(const std::string& str)
+    {
+        if (str.size() < 2) {
+            return -1;
+        }
+        auto colChr = str[0], rowChr = str[1];
+        if (colChr >= 'a' && colChr <= 'h' && rowChr >= '1' && rowChr <= '8') {
+            int col = colChr - 'a';
+            int row = rowChr - '1';
+            return (7 - row) * 8 + col;
+        }
+        return -1;
+    }
+
+    std::string chessPosToCoordinateString(int pos)
+    {
+        auto row = pos / 8, col = pos % 8;
+
+        char buf[5];
+        buf[0] = char('a' + col);
+        buf[1] = char('0' + 8 - row);
+        buf[2] = 0;
+        return buf;
+    }
+
+    char xqPieceType2Char(int pieceType, const MoveFormat& mf)
+    {
+        return xqPieceTypeNames[static_cast<int>(mf.charSet)][pieceType];
+    }
+
+    char xqPieceType2Char(int pieceType)
+    {
+        return xqPieceType2Char(pieceType, moveFormat);
+    }
+
+    int xqCharactorToPieceType(char ch)
+    {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch += 'a' - 'A';
+        }
+
+        /// Fold the wiki set onto the standard one, so a FEN written either way
+        /// reads the same.
+        if (ch == 'e')
+            ch = 'b';
+        else if (ch == 'h')
+            ch = 'n';
+
+        const char* p = strchr(xqPieceTypeNames[0], ch);
+        /// strchr returns null for a character that is not a piece letter --
+        /// a digit or a '/' in a FEN, say. Subtracting the base pointer from
+        /// that null was undefined behaviour and in practice produced a large
+        /// bogus piece type rather than EMPTY.
+        if (!p || ch == 0) {
+            return EMPTY;
+        }
+        return static_cast<int>(p - xqPieceTypeNames[0]);
+    }
+
+    std::string xqPosToCoordinateString(int pos, const MoveFormat& mf)
+    {
+        int row = 9 - pos / 9, col = pos % 9;
+        if (mf.rankFrom1) row++;
+        return char('a' + col) + std::to_string(row);
+    }
+
+    // ------------------------------------------------------------------------
+    //  Names of things
+    // ------------------------------------------------------------------------
+
+    std::string resultType2String(ResultType type, bool shortFrom)
+    {
         auto t = static_cast<int>(type);
         if (t < 0 || t > 3) t = 0;
-        return resultStrings[t];
+        return shortFrom ? resultStrings_short[t] : resultStrings[t];
     }
-    
-    ResultType string2ResultType(const std::string& s) {
-        for(int i = 0; resultStrings[i]; i++) {
+
+    ResultType string2ResultType(const std::string& s)
+    {
+        for (auto i = 0; resultStrings[i]; i++) {
             if (resultStrings[i] == s) {
                 return static_cast<ResultType>(i);
             }
         }
+
+        /// Only "1/2-1/2" is written, but a draw arrives spelled several other
+        /// ways and an unrecognised result is not an error anyone sees -- the
+        /// game simply stops counting
+        static const char* drawAliases[] = { "0.5-0.5", "1/2", "0.5", "\xc2\xbd-\xc2\xbd", nullptr };
+        for (auto i = 0; drawAliases[i]; i++) {
+            if (drawAliases[i] == s) {
+                return ResultType::draw;
+            }
+        }
         return ResultType::noresult;
     }
-    
-    std::string reasonType2String(ReasonType type) {
+
+    std::string reasonType2String(ReasonType type)
+    {
         auto t = static_cast<int>(type);
         if (t < 0) t = 0;
         return reasonStrings[t];
     }
-    
-    ReasonType string2ReasonType(const std::string& s) {
-        for(int i = 0; reasonStrings[i]; i++) {
+
+    ReasonType string2ReasonType(const std::string& s)
+    {
+        for (auto i = 0; reasonStrings[i]; i++) {
             if (reasonStrings[i] == s) {
                 return static_cast<ReasonType>(i);
             }
         }
-        return ReasonType::noreason;
+        return s.empty() ? ReasonType::noreason : ReasonType::extracomment;
     }
-    
+
     std::string side2String(Side side, bool shortFrom)
     {
         auto sd = static_cast<int>(side);
         if (sd < 0 || sd > 1) sd = 2;
         return shortFrom ? shortSideStrings[sd] : sideStrings[sd];
     }
-    
+
     Side string2Side(std::string s)
     {
         toLower(s);
-        for(int i = 0; sideStrings[i]; i++) {
+        for (auto i = 0; sideStrings[i]; i++) {
             if (sideStrings[i] == s || shortSideStrings[i] == s) {
                 return static_cast<Side>(i);
             }
         }
         return Side::none;
+    }
 
+    std::string chessVariant2String(ChessVariant variant)
+    {
+        auto t = static_cast<int>(variant);
+        if (t < 0 || t > static_cast<int>(ChessVariant::none)) t = 0;
+        return variantStrings[t];
+    }
+
+    std::string chessVariant2PartlyTitle(ChessVariant variant)
+    {
+        /// A window title says the variant only when it is not the one this
+        /// product is about.
+#ifdef _BANKSIA_
+        auto show = variant != ChessVariant::standard;
+#else
+        auto show = variant != ChessVariant::xq;
+#endif
+        return show ? " - " + chessVariant2String(variant) : "";
+    }
+
+    ChessVariant string2ChessVariant(std::string s)
+    {
+        toLower(s);
+        for (auto i = 0; variantStrings[i]; i++) {
+            if (variantStrings[i] == s) {
+                return static_cast<ChessVariant>(i);
+            }
+        }
+
+        if (s == "chess 960" || s == "fischerandom" || s == "fische random") {
+            return ChessVariant::chess960;
+        }
+        return ChessVariant::standard;
+    }
+
+
+    std::string score2String(int centiscore, bool pawnUnit, int precision)
+    {
+        if (pawnUnit) {
+            return score2String(static_cast<double>(centiscore) / 100, true, precision);
+        }
+        return std::to_string(centiscore);
+    }
+
+    std::string score2String(double score, bool pawnUnit, int precision)
+    {
+        if (pawnUnit) {
+            std::ostringstream stringStream;
+            stringStream << std::fixed << std::setprecision(precision) << std::showpos << score;
+            return stringStream.str();
+        }
+        return score2String(static_cast<int>(score * 100), false, precision);
+    }
+
+    // ------------------------------------------------------------------------
+    //  Identifiers and console output
+    // ------------------------------------------------------------------------
+
+    static std::atomic<int> uniqueIdCounter { 1 };
+
+    int nextUniqueId()
+    {
+        return uniqueIdCounter.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void noteUniqueIdInUse(int id)
+    {
+        int current = uniqueIdCounter.load(std::memory_order_relaxed);
+        while (id >= current
+               && !uniqueIdCounter.compare_exchange_weak(current, id + 1, std::memory_order_relaxed)) {
+            /// current was refreshed by the failed exchange; retry.
+        }
+    }
+
+    static auto& consoleMutex() // built on first use, not at load time (clazy non-pod-global-static)
+    {
+        static std::mutex v;
+        return v;
     }
 
     void printText(const std::string& str)
     {
-        std::lock_guard<std::mutex> dolock(consoleMutex);
+        std::lock_guard<std::mutex> dolock(consoleMutex());
         std::cout << str << std::endl;
     }
-    
-    void toLower(std::string& str) {
-        for (size_t i = 0; i < str.size(); ++i) {
-            str[i] = tolower(str[i]);
-        }
-    }
-    
-    void toLower(char* str) {
-        for (size_t i = 0; str[i]; ++i) {
-            str[i] = tolower(str[i]);
-        }
-    }
-    
-    std::string posToCoordinateString(int pos) {
-        int row = pos / 8, col = pos % 8;
-        std::ostringstream stringStream;
-        stringStream << char('a' + col) << 8 - row;
-        return stringStream.str();
-    }
-    
-    int coordinateStringToPos(const char* str) {
-        auto colChr = str[0], rowChr = str[1];
-        if (colChr >= 'a' && colChr <= 'h' && rowChr >= '1' && rowChr <= '8') {
-            int col = colChr - 'a';
-            int row = rowChr - '1';
-            
-            return (7 - row) * 8 + col;
-        }
-        return -1;
-    }
-    
-    std::string getFileName(const std::string& path) {
-        auto pos = path.find_last_of("/\\");
-        std::string str = pos != std::string::npos ? path.substr(pos + 1) : path;
-        pos = str.find_last_of(".");
-        if (pos != std::string::npos) {
-            str = str.substr(0, pos);
-        }
-        return str;
-    }
 
-    std::string getFolder(const std::string& path) {
-        auto pos = path.find_last_of("/\\");
-        std::string str = pos != std::string::npos ? path.substr(0, pos) : "";
-        return str;
-    }
-
-    std::string getVersion() {
-        return BANKSIA_VERSION;
-    }
-    
-    std::string getAppName() {
-        return "banksia";
-    }
-    
-    static const char* trimChars = " \t\n\r\f\v";
-    
-    // trim from left
-    std::string& ltrim(std::string& s)
+    void exitConsole(int code)
     {
-        s.erase(0, s.find_first_not_of(trimChars));
-        return s;
-    }
-    
-    // trim from right
-    std::string& rtrim(std::string& s)
-    {
-        s.erase(s.find_last_not_of(trimChars) + 1);
-        return s;
-    }
-    
-    // trim from left & right
-    std::string& trim(std::string& s)
-    {
-        return ltrim(rtrim(s));
-    }
-    
-    std::string replaceString(std::string subject, const std::string& search, const std::string& replace) {
-        size_t pos = 0;
-        while((pos = subject.find(search, pos)) != std::string::npos) {
-            subject.replace(pos, search.length(), replace);
-            pos += replace.length();
-        }
-        return subject;
-    }
-    std::vector<std::string> splitString(const std::string& string, const std::string& regexString)
-    {
-        std::regex re(regexString);
-        std::sregex_token_iterator first{ string.begin(), string.end(), re }, last;
-        return { first, last };
-    }
-    
-    std::vector<std::string> splitString(const std::string &s, char delim)
-    {
-        std::vector<std::string> elems;
-        std::stringstream ss;
-        ss.str(s);
-        std::string item;
-        while (std::getline(ss, item, delim)) {
-            auto s = trim(item);
-            if (!s.empty())
-                elems.push_back(s);
-        }
-        return elems;
-    }
-    
-    std::vector<std::string> readTextFileToArray(const std::string& path)
-    {
-        std::ifstream inFile;
-        inFile.open(path);
-        
-        std::string line;
-        std::vector<std::string> vec;
-        while (getline(inFile, line)) {
-            vec.push_back(line);
-        }
-        return vec;
-    }
-    
-    std::string formatPeriod(int seconds)
-    {
-        int s = seconds % 60, minutes = seconds / 60, m = minutes % 60, hours = minutes / 60, h = hours % 24, d = hours / 24;
-        
-        std::ostringstream stringStream;
-        if (d > 0) {
-            stringStream << d << "d ";
-        }
-        if (h > 0) {
-            stringStream << h << ":"
-            << std::setfill('0') << std::setw(2);
-        }
-        
-        stringStream
-        << m << ":"
-        << std::setfill('0') << std::setw(2)
-        << s
-        << std::setfill(' ') << std::setw(0);
-        return stringStream.str();
-    }
-    
-    // https://stackoverflow.com/questions/38034033/c-localtime-this-function-or-variable-may-be-unsafe
-    std::tm localtime_xp(std::time_t timer)
-    {
-        std::tm bt{};
-#if defined(__unix__)
-        localtime_r(&timer, &bt);
-#elif defined(_MSC_VER)
-        localtime_s(&bt, &timer);
+        std::cout.flush();
+        std::cerr.flush();
+#if defined(_WIN32) || defined(_WIN64)
+        std::fflush(stdout);
+        std::fflush(stderr);
+        std::_Exit(code);
 #else
-        static std::mutex mtx;
-        std::lock_guard<std::mutex> lock(mtx);
-        bt = *std::localtime(&timer);
-#endif
-        return bt;
-    }
-    
-
-    std::string currentWorkingFolder()
-    {
-        char buf[1024];
-        
-#ifdef _WIN32
-        auto r = _getcwd(buf, sizeof(buf));
-#else
-        auto r = getcwd(buf, sizeof(buf));
-#endif
-        
-        if (!r) {
-            buf[0] = 0;
-        }
-        return buf;
-    }
-    
-    std::string getFullPath(const char* path)
-    {
-#ifdef _WIN32
-        char buff[_MAX_PATH];
-        if (_fullpath( buff, path, _MAX_PATH) != NULL ) {
-            return buff;
-        }
-        return path;
-        
-#else
-        char buff[PATH_MAX];
-        char *home, *ptr;
-        if (*path == '~' && (home = getenv("HOME"))) {
-            char s[PATH_MAX];
-            ptr = realpath(strcat(strcpy(s, home), path+1), buff);
-        } else {
-            ptr = realpath(path, buff);
-        }
-        return ptr ? ptr : path;
-#endif
-    }
-    
-    
-#ifdef _WIN32
-    void findFiles(std::vector<std::string>& names, const std::string& dirname) {
-        std::string search_path = dirname + "/*.*";
-        
-        WIN32_FIND_DATAA file;
-        //        WIN32_FIND_DATA file;
-        HANDLE search_handle = FindFirstFileA(search_path.c_str(), &file);
-        if (search_handle) {
-            do {
-                std::string fullpath = dirname + "\\" + file.cFileName;
-                if ((file.dwFileAttributes | FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY) {
-                    if (file.cFileName[0] != '.')
-                        findFiles(names, fullpath);
-                } else {
-                    names.push_back(fullpath);
-                }
-            } while (FindNextFileA(search_handle, &file));
-            ::FindClose(search_handle);
-        }
-    }
-    
-    std::vector<std::string> listdir(std::string dirname) {
-        std::vector<std::string> pathVec;
-        findFiles(pathVec, dirname);
-        return pathVec;
-    }
-    
-    i64 getFileSize(const std::string& path)
-    {
-        // Good to compile with Visual C++
-        struct __stat64 fileStat;
-        int err = _stat64(path.c_str(), &fileStat );
-        if (0 != err) return 0;
-        return fileStat.st_size;
-    }
-    
-    bool isExecutable(const std::string& path)
-    {
-        return path.find(".exe") != std::string::npos || path.find(".bat") != std::string::npos;
-    }
-
-    bool isRunning(int pid)
-    {
-        HANDLE pss = CreateToolhelp32Snapshot(TH32CS_SNAPALL, 0);
-        
-        PROCESSENTRY32 pe = { 0 };
-        pe.dwSize = sizeof(pe);
-        
-        if (Process32First(pss, &pe))
-        {
-            do
-            {
-                // pe.szExeFile can also be useful
-                if (pe.th32ProcessID == pid)
-                    return true;
-            }
-            while(Process32Next(pss, &pe));
-        }
-        
-        CloseHandle(pss);
-        
-        return false;
-    }
-
-#else
-    
-    std::vector<std::string> listdir(std::string dirname) {
-        DIR* d_fh;
-        struct dirent* entry;
-        
-        std::vector<std::string> vec;
-        
-        while( (d_fh = opendir(dirname.c_str())) == NULL) {
-            //        std::cerr << "Couldn't open directory: %s\n", dirname.c_str());
-            return vec;
-        }
-        
-        dirname += "/";
-        
-        while ((entry=readdir(d_fh)) != NULL) {
-            
-            // Don't descend up the tree or include the current directory
-            if(strncmp(entry->d_name, "..", 2) != 0 &&
-               strncmp(entry->d_name, ".", 1) != 0) {
-                
-                // If it's a directory print it's name and recurse into it
-                if (entry->d_type == DT_DIR) {
-                    auto vec2 = listdir(dirname + entry->d_name);
-                    vec.insert(vec.end(), vec2.begin(), vec2.end());
-                }
-                else {
-                    auto s = dirname + entry->d_name;
-                    vec.push_back(s);
-                }
-            }
-        }
-        
-        closedir(d_fh);
-        return vec;
-    }
-    
-    i64 getFileSize(const std::string& fileName)
-    {
-        struct stat st;
-        if(stat(fileName.c_str(), &st) != 0) {
-            return 0;
-        }
-        return st.st_size;
-    }
-
-    bool isExecutable(const std::string& path)
-    {
-        return !access(path.c_str(), X_OK);
-    }
-    
-    bool isRunning(int pid)
-    {
-        return 0 == kill(pid, 0);
-    }
-    
-#endif
-
-    
-    int getNumberOfCores() {
-#ifdef WIN32
-		SYSTEM_INFO sysinfo;
-		GetSystemInfo(&sysinfo);
-		return sysinfo.dwNumberOfProcessors;
-#elif MACOS
-        int nm[2];
-        size_t len = 4;
-        uint32_t count;
-     
-        nm[0] = CTL_HW; nm[1] = HW_AVAILCPU;
-        sysctl(nm, 2, &count, &len, NULL, 0);
-     
-        if(count < 1) {
-            nm[1] = HW_NCPU;
-            sysctl(nm, 2, &count, &len, NULL, 0);
-            if(count < 1) { count = 1; }
-            }
-        return count;
-#else
-        return int(sysconf(_SC_NPROCESSORS_ONLN));
+        std::exit(code);
 #endif
     }
 
-    
-    /**
-     * http://nadeausoftware.com/articles/2012/09/c_c_tip_how_get_physical_memory_size_system
-     * Returns the size of physical memory (RAM) in bytes.
-     */
-    size_t getMemorySize()
-    {
-#if defined(_WIN32) && (defined(__CYGWIN__) || defined(__CYGWIN32__))
-        /* Cygwin under Windows. ------------------------------------ */
-        /* New 64-bit MEMORYSTATUSEX isn't available.  Use old 32.bit */
-        MEMORYSTATUS status;
-        status.dwLength = sizeof(status);
-        GlobalMemoryStatus( &status );
-        return (size_t)status.dwTotalPhys;
-        
-#elif defined(_WIN32)
-        /* Windows. ------------------------------------------------- */
-        /* Use new 64-bit MEMORYSTATUSEX, not old 32-bit MEMORYSTATUS */
-        MEMORYSTATUSEX status;
-        status.dwLength = sizeof(status);
-        GlobalMemoryStatusEx( &status );
-        return (size_t)status.ullTotalPhys;
-        
-#elif defined(__unix__) || defined(__unix) || defined(unix) || (defined(__APPLE__) && defined(__MACH__))
-        /* UNIX variants. ------------------------------------------- */
-        /* Prefer sysctl() over sysconf() except sysctl() HW_REALMEM and HW_PHYSMEM */
-        
-#if defined(CTL_HW) && (defined(HW_MEMSIZE) || defined(HW_PHYSMEM64))
-        int mib[2];
-        mib[0] = CTL_HW;
-#if defined(HW_MEMSIZE)
-        mib[1] = HW_MEMSIZE;            /* OSX. --------------------- */
-#elif defined(HW_PHYSMEM64)
-        mib[1] = HW_PHYSMEM64;          /* NetBSD, OpenBSD. --------- */
-#endif
-        int64_t size = 0;               /* 64-bit */
-        size_t len = sizeof( size );
-        if ( sysctl( mib, 2, &size, &len, NULL, 0 ) == 0 )
-            return (size_t)size;
-        return 0L;            /* Failed? */
-        
-#elif defined(_SC_AIX_REALMEM)
-        /* AIX. ----------------------------------------------------- */
-        return (size_t)sysconf( _SC_AIX_REALMEM ) * (size_t)1024L;
-        
-#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
-        /* FreeBSD, Linux, OpenBSD, and Solaris. -------------------- */
-        return (size_t)sysconf( _SC_PHYS_PAGES ) *
-        (size_t)sysconf( _SC_PAGESIZE );
-        
-#elif defined(_SC_PHYS_PAGES) && defined(_SC_PAGE_SIZE)
-        /* Legacy. -------------------------------------------------- */
-        return (size_t)sysconf( _SC_PHYS_PAGES ) *
-        (size_t)sysconf( _SC_PAGE_SIZE );
-        
-#elif defined(CTL_HW) && (defined(HW_PHYSMEM) || defined(HW_REALMEM))
-        /* DragonFly BSD, FreeBSD, NetBSD, OpenBSD, and OSX. -------- */
-        int mib[2];
-        mib[0] = CTL_HW;
-#if defined(HW_REALMEM)
-        mib[1] = HW_REALMEM;        /* FreeBSD. ----------------- */
-#elif defined(HW_PYSMEM)
-        mib[1] = HW_PHYSMEM;        /* Others. ------------------ */
-#endif
-        unsigned int size = 0;        /* 32-bit */
-        size_t len = sizeof( size );
-        if ( sysctl( mib, 2, &size, &len, NULL, 0 ) == 0 )
-            return (size_t)size;
-        return 0L;            /* Failed? */
-#endif /* sysctl and sysconf variants */
-        
-#else
-        return 0L;            /* Unknown OS. */
-#endif
-    }
-}
-
-
-////////////////////////
-using namespace banksia;
-
-void Obj::printOut(const char* msg) const
-{
-    if (msg) {
-        std::cout << msg << std::endl;
-    }
-    std::cout << toString() << std::endl;
-}
-
-void Jsonable::printOut(const Json::Value& obj, std::string prefix)
-{
-    if (obj.isString()) {
-        std::cout << "\"" << obj.asString() << "\"";
-    } else if (obj.isInt()) {
-        std::cout << obj.asInt();
-    } else if (obj.isDouble()) {
-        std::cout << obj.asDouble();
-    } else if (obj.isBool()) {
-        std::cout << (obj.asBool() ? "true" : "false");
-    } else if (obj.isArray()) {
-        std::cout << "[\n";
-        for (Json::Value::const_iterator it = obj.begin(); it != obj.end(); ++it) {
-            printOut(*it, prefix + "  ");
-            std::cout << ",\n";
-        }
-        std::cout << prefix << "\n],\n";
-    } else {
-        std::cout << prefix << "{\n";
-        auto names = obj.getMemberNames();
-        for(auto && name : names) {
-            std::cout << prefix << "\"" << name << "\" : ";
-            auto v = obj[name];
-            printOut(v, prefix + "  ");
-            std::cout << ",\n";
-        }
-        std::cout << prefix << "},\n";
-    }
-}
-
-void Jsonable::merge(Json::Value& main, const Json::Value& from, JsonMerge merge)
-{
-    auto names = from.getMemberNames();
-    for(auto && name : names) {
-        if (merge == JsonMerge::overwrite || !main.isMember(name)) {
-            main[name] = from[name];
-        }
-    }
-}
-
-bool JsonSavable::loadFromJsonFile(const std::string& jsonPath, bool verbose)
-{
-    try {
-        Json::Value obj;
-        return JsonSavable::_loadFromJsonFile(jsonPath, obj, verbose) && parseJsonAfterLoading(obj);
-    } catch (Json::Exception const& e) {
-        if (verbose)
-            std::cerr << "Error: Exception when parsing json file - " << e.what() << std::endl;
-    }
-    return false;
-}
-
-bool JsonSavable::_loadFromJsonFile(const std::string& path, Json::Value& jsonData, bool verbose)
-{
-    jsonPath = path;
-    return loadFromJsonFile(path, jsonData, verbose);
-}
-
-bool JsonSavable::loadFromJsonFile(const std::string& path, Json::Value& jsonData, bool verbose)
-{
-    std::ifstream ifs(path);
-    
-    Json::CharReaderBuilder jsonReader;
-    std::string errorString;
-    if (Json::parseFromStream(jsonReader, ifs, &jsonData, &errorString)) {
-        return true;
-    }
-    if (verbose) {
-        std::cerr << "Error: cannot load (or broken) json file " << path << ", error: " << errorString << std::endl;
-    }
-    return false;
-}
-
-bool JsonSavable::saveToJsonFile()
-{
-    Json::Value jsonData = createJsonForSaving();
-    return saveToJsonFile(jsonPath, jsonData);
-}
-
-bool JsonSavable::saveToJsonFile(Json::Value& jsonData)
-{
-    return saveToJsonFile(jsonPath, jsonData);
-}
-
-bool JsonSavable::saveToJsonFile(const std::string& path, Json::Value& jsonData)
-{
-    auto r = false;
-    std::ofstream outFile;
-    outFile.open(path, std::ofstream::trunc);
-    if (outFile.is_open())
-    {
-        Json::StreamWriterBuilder builder;
-        builder["indentation"] = "  ";
-        builder["precision"] = 1;
-        builder["precisionType"] = "decimal";
-        std::unique_ptr<Json::StreamWriter> writer(builder.newStreamWriter());
-        writer->write(jsonData, &outFile);
-        r = true;
-    }
-    outFile.close();
-    return r;
-}
-
-std::string JsonSavable::getJsonPath() const
-{
-    return jsonPath;
-}
-
-void JsonSavable::setJsonPath(const std::string& _jsonPath)
-{
-    jsonPath = _jsonPath;
-}
-
-bool JsonSavable::loadFromJsonString(const std::string& string, Json::Value& jsonData, bool verbose)
-{
-    std::stringstream ss;
-    ss.str (string);
-
-    Json::CharReaderBuilder jsonReader;
-    std::string errorString;
-    if (Json::parseFromStream(jsonReader, ss, &jsonData, &errorString)) {
-        return true;
-    }
-    if (verbose) {
-        std::cerr << "Error: cannot load (or broken) json file " << string << ", error: " << errorString << std::endl;
-    }
-    return false;
-}
-
-
+} // namespace banksia

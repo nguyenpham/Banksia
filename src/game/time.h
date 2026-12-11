@@ -1,101 +1,120 @@
 /*
- This file is part of Banksia.
- 
- Copyright (c) 2019 Nguyen Hong Pham
- 
- Permission is hereby granted, free of charge, to any person obtaining a copy
- of this software and associated documentation files (the "Software"), to deal
- in the Software without restriction, including without limitation the rights
- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- copies of the Software, and to permit persons to whom the Software is
- furnished to do so, subject to the following conditions:
- 
- The above copyright notice and this permission notice shall be included in all
- copies or substantial portions of the Software.
- 
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- SOFTWARE.
+ This file is part of Banksia, a chess and xiangqi tournament manager.
+
+ Copyright (c) 2019-2026 Nguyen Hong Pham (github@nguyenpham)
+
+ Banksia is free software: you can redistribute it and/or modify it under the
+ terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+
+ Banksia is distributed in the hope that it will be useful, but WITHOUT ANY
+ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+ A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License along with
+ this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-
-#ifndef time_hpp
-#define time_hpp
+#ifndef BANKSIA_GAME_TIME_H
+#define BANKSIA_GAME_TIME_H
 
 #include <stdio.h>
 #include <functional>
 #include <map>
 #include <mutex>
 
-#include "../base/comm.h"
+#include "base/comm.h"
 
 namespace banksia {
-    
-    enum class TimeControlMode {
-        infinite, depth, movetime, standard, none
-    };
-    
+
+    enum class TimeControlMode { depth, nodes, movetime, standard, allmoves, infinite, none };
+
+    enum class TcType { normal, multitimers, armageddon };
+
+    enum class ArmageddonResultType { off, white_must_win, black_must_win };
+
     class TimeController : public Jsonable
     {
     public:
         TimeController();
         virtual ~TimeController();
-        
-        void setup(TimeControlMode mode, int val = 0, double t0 = 0, double t1 = 0, double t2 = 0);
-        
+
+        void setup(TimeControlMode mode = TimeControlMode::standard, int val = 40, double t0 = 300,
+                   double t1 = 0, double t2 = 0);
+
         virtual const char* className() const override { return "TimeController"; }
-        
+
         virtual std::string toString() const override;
         virtual bool isValid() const override;
-        
+
         virtual bool load(const Json::Value& obj) override;
         virtual Json::Value saveToJson() const override;
-        
+
         static TimeControlMode string2TimeControlMode(const std::string& name);
-        
-        void cloneFrom(const TimeController&);
-        
-    public:
-        TimeControlMode mode;
-        int depth, moves;
-        double time, increment, margin;
+        static TcType string2MultiType(const std::string& name);
+        static ArmageddonResultType string2ArmageddonResultType(const std::string& name);
+
+        virtual void cloneFrom(const TimeController&);
+        bool equal(const TimeController&) const;
+
+        bool operator==(const TimeController& other) const { return equal(other); }
+
+        /// a value from the start: it had none, so a default-made controller (a multi-timer
+        /// slot) saved and played whatever was in memory; saving one crashed
+        TimeControlMode mode = TimeControlMode::standard;
+        int depth = 10, moves = 40, nodes = 100000;
+        double time = 60, increment = 1, margin = 0.5;
+
+        /// For Libot, avoid adding time before making move since its timeleft should be unchanged
+        bool incrementMode = true;
 
     private:
         bool parseTime(const Json::Value& obj);
     };
-    
-    class GameTimeController : public TimeController
+
+
+    //////////////////////////////////////////////////
+    class TimeControllerRecord : public Jsonable
     {
     public:
-        GameTimeController();
-        virtual ~GameTimeController();
-        
-        virtual const char* className() const override { return "GameTimeController"; }
-        
-        void setupClocksBeforeThinking(int halfMoveCnt);
-        void udateClockAfterMove(double moveElapse, Side side, int halfMoveCnt);
-        
-        bool isTimeOver(Side side);
+        static const int MaxMultiTimeControl = 10;
+
+        TimeControllerRecord() { }
+        /// fills multiTcVec up to MaxMultiTimeControl valid controls
+        void padMultiTimers();
+        TimeControllerRecord(const TimeControllerRecord& other) { cloneFrom(other); }
+        TimeControllerRecord& operator=(const TimeControllerRecord& other)
+        {
+            cloneFrom(other);
+            return *this;
+        }
+
+
+        virtual const char* className() const override { return "TimeControllerRecord"; }
+
+        virtual std::string toString() const override;
         virtual bool isValid() const override;
-        double moveTimeConsumed() const;
 
-        double getTimeLeft(int sd) const;
+        virtual bool load(const Json::Value& obj) override;
+        virtual bool loadFromJsonString(const std::string&) override;
+        virtual std::string saveToJsonString() const override;
 
-        double lastQueryConsumed = 0;
-        
+        void saveToJson(Json::Value& obj) const;
+
+        bool equal(const TimeControllerRecord&) const;
+
+        TimeController tc;
+        std::vector<TimeController> multiTcVec;
+        TcType tcType = TcType::normal;
+        ArmageddonResultType armageddonResultType = ArmageddonResultType::white_must_win;
+
+        virtual void cloneFrom(const TimeControllerRecord&);
+
     private:
-        double timeLeft[2];
-        
-        void startMoveTimeClock();
-        
-        std::chrono::system_clock::time_point moveStartClock;
+        virtual Json::Value saveToJson() const override;
     };
-    
+
 } // namespace banksia
 
-#endif /* time_hpp */
-
+#endif /* BANKSIA_GAME_TIME_H */

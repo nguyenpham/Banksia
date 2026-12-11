@@ -1,0 +1,141 @@
+{
+    "base" :
+    {
+        "guide" : "type: roundrobin, knockout, swiss, gauntlet; event, site for PGN tags; shuffle players: random order for roundrobin or swiss",
+        "type" : "roundrobin",
+        "concurrency" : 2,
+        "event" : "Computer event",
+        "site" : "Somewhere on Earth",
+        "games per pair" : 2,
+        "swap pair sides" : true,
+        "ponder" : false,
+        "resumable" : true,
+        "shuffle players" : false,
+        "swiss rounds" : 6
+    },
+    "engine configurations" :
+    {
+        "guide" : "where the engine list lives; empty means engines.json beside this file",
+        "path" : "",
+        "update" : false
+    },
+    "players" :
+    [
+        "stockfish",
+        "stockfish-1thread",
+        "crafty"
+    ],
+    "time control" :
+    {
+        "guide" : "unit is seconds; time may be a number (6.5) or a string ('2:10:30'); mode: standard, infinite, depth, movetime; moves 0 means the clock is for the whole game; margin: grace before a player is flagged",
+        "mode" : "standard",
+        "time" : 10,
+        "increment" : 0.1,
+        "moves" : 0,
+        "margin" : 0.8
+    },
+    "openings" :
+    {
+        "base" :
+        {
+            "guide" : "seed for random, -1 completely random; select type: allnew (openings drawn at random), allnewsequence (in book order), allone (one opening for the whole event); pair select type: none (every game draws its own), one (every game of a pairing shares one opening), one2games (each game and its colour-swapped twin share an opening)",
+            "select type" : "allnew",
+            "pair select type" : "one2games",
+            "seed" : -1
+        },
+        "books" :
+        [
+            {
+                "mode" : false,
+                "path" : "",
+                "type" : "epd"
+            },
+            {
+                "mode" : false,
+                "path" : "",
+                "type" : "pgn"
+            },
+            {
+                "guide" : "maxply: plies to play out of the book; top100: percent of top moves to choose randomly among, 0 always takes the best",
+                "mode" : false,
+                "path" : "",
+                "type" : "polyglot",
+                "maxply" : 12,
+                "top100" : 20
+            }
+        ]
+    },
+    "logs" :
+    {
+        "pgn" :
+        {
+            "guide" : "one file: false stores each game separately, using the game index as a suffix; game title surfix: add player names and result to that suffix; rich info: also record scores, depths and elapsed times",
+            "mode" : true,
+            "one file" : true,
+            "path" : "games.pgn",
+            "game title surfix" : true,
+            "rich info" : true
+        },
+        "engine" :
+        {
+            "guide" : "the raw conversation with each engine; large, and off by default; separate by sides: one log per colour",
+            "mode" : false,
+            "one file" : false,
+            "path" : "logengine.txt",
+            "game title surfix" : true,
+            "separate by sides" : false,
+            "show time" : true
+        },
+        "result" :
+        {
+            "mode" : true,
+            "path" : "logresult.txt"
+        }
+    },
+    "endgames" :
+    {
+        "guide" : "syzygypath is used both for 'override options' and for adjudication",
+        "syzygypath" : ""
+    },
+    "game adjudication" :
+    {
+        "guide" : "finish games early; set 'draw if game length over' to zero to turn that part off; tablebase adjudication uses the path from 'endgames'",
+        "mode" : true,
+        "draw if game length over" : 500,
+        "tablebase" : true
+    },
+    "override options" :
+    {
+        "base" :
+        {
+            "guide" : "threads, memory (MB) and syzygypath replace the matching options of every engine, UCI or WinBoard; set to zero or empty to leave them alone. An engine option with 'overridable' false is left alone too.",
+            "mode" : true,
+            "threads" : 1,
+            "memory" : 64
+        },
+        "options" :
+        [
+            {
+                "name" : "SyzygyProbeDepth",
+                "type" : "spin",
+                "value" : 1,
+                "default" : 2,
+                "min" : 1,
+                "max" : 100
+            },
+            {
+                "name" : "Syzygy50MoveRule",
+                "type" : "check",
+                "value" : true,
+                "default" : false
+            }
+        ]
+    },
+    "inclusive players" :
+    {
+        "guide" : "when mode is true, only matches involving these players are counted; side: white, black, any",
+        "mode" : false,
+        "players" : [ ],
+        "side" : "any"
+    }
+}

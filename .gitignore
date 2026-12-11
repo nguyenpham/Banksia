@@ -48,3 +48,20 @@ build/
 /.cproject
 /.project
 /.settings
+
+# CMake build trees
+build*/
+cmake-build*/
+
+# IDE
+.vscode/
+.idea/
+*.xcuserdatad/
+
+# Runtime output: banksia writes these beside the working directory while a
+# tournament runs, so that an interrupted run can be resumed with -r.
+banksiaplaying.json*
+tourbk/
+*.pgn
+# ...except small, curated PGN extracts committed as documentation evidence.
+!docs/xiangqi-perpetuals.pgn

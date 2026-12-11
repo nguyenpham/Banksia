@@ -4,6 +4,7 @@
 // clang-format on
 #include <TlHelp32.h>
 #include <cstring>
+#include <vector>
 #include <stdexcept>
 
 namespace TinyProcessLib {
@@ -36,13 +37,71 @@ private:
 //Based on the discussion thread: https://www.reddit.com/r/cpp/comments/3vpjqg/a_new_platform_independent_process_library_for_c11/cxq1wsj
 std::mutex create_process_mutex;
 
+// ---------------------------------------------------------------------------
+// A job object that kills everything in it when the last handle closes.
+//
+// Every other shutdown path in this program runs INSIDE the manager: send
+// "quit", close the pipes, TerminateProcess, sweep the children. None of it
+// runs if the manager is gone -- a crash, a taskkill, or an exit that misses an
+// engine leaves that engine running and burning CPU, sometimes for hours.
+//
+// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE moves the guarantee into the kernel: when
+// the manager dies, however it dies, its handle to the job closes and Windows
+// terminates every process in the job, to any depth. Nothing in user space has
+// to be alive for that to happen.
+//
+// A null return means jobs are unavailable; process creation carries on exactly
+// as before, so this can only ever add a guarantee, never remove one.
+static HANDLE bsgEngineJob() noexcept {
+  static HANDLE job = []() -> HANDLE {
+    HANDLE h = CreateJobObject(nullptr, nullptr);
+    if(!h)
+      return nullptr;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li;
+    ZeroMemory(&li, sizeof(li));
+    li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if(!SetInformationJobObject(h, JobObjectExtendedLimitInformation, &li, sizeof(li))) {
+      CloseHandle(h);
+      return nullptr;
+    }
+    return h;
+  }();
+  return job;
+}
+
+/// Banksia: one argument as CommandLineToArgvW / the C runtime read it back. The
+/// arguments were joined with bare spaces, so one holding a space (a wrapper's script under
+/// "C:\Program Files", an engine name for --name) became two, unlike macOS and Linux, where each
+/// is one argv entry
+static Process::string_type quoteArgument(const Process::string_type &a) {
+  using C = Process::string_type::value_type;
+  const C special[] = {C(' '), C('\t'), C('\n'), C('\v'), C('"'), C(0)};
+  if(!a.empty() && a.find_first_of(special) == Process::string_type::npos)
+    return a;
+  Process::string_type out(1, C('"'));
+  size_t backslashes = 0;
+  for(auto c : a) {
+    if(c == C('\\')) {
+      backslashes++;
+      continue;
+    }
+    /// backslashes before a quote are doubled, the quote escaped; elsewhere they stay as they are
+    out.append(c == C('"') ? backslashes * 2 + 1 : backslashes, C('\\'));
+    backslashes = 0;
+    out += c;
+  }
+  out.append(backslashes * 2, C('\\'));
+  out += C('"');
+  return out;
+}
+
 Process::id_type Process::open(const std::vector<string_type> &arguments, const string_type &path, const environment_type *environment) noexcept {
   string_type command;
   for(auto &argument : arguments)
 #ifdef UNICODE
-    command += (command.empty() ? L"" : L" ") + argument;
+    command += (command.empty() ? L"" : L" ") + quoteArgument(argument);
 #else
-    command += (command.empty() ? "" : " ") + argument;
+    command += (command.empty() ? "" : " ") + quoteArgument(argument);
 #endif
   return open(command, path, environment);
 }
@@ -71,22 +130,33 @@ Process::id_type Process::open(const string_type &command, const string_type &pa
 
   std::lock_guard<std::mutex> lock(create_process_mutex);
   if(stdin_fd) {
-    if(!CreatePipe(&stdin_rd_p, &stdin_wr_p, &security_attributes, 0) ||
-       !SetHandleInformation(stdin_wr_p, HANDLE_FLAG_INHERIT, 0))
+    if(!CreatePipe(&stdin_rd_p, &stdin_wr_p, &security_attributes, 0)
+            || !SetHandleInformation(stdin_wr_p, HANDLE_FLAG_INHERIT, 0)
+            )
       return 0;
   }
   if(stdout_fd) {
-    if(!CreatePipe(&stdout_rd_p, &stdout_wr_p, &security_attributes, 0) ||
-       !SetHandleInformation(stdout_rd_p, HANDLE_FLAG_INHERIT, 0)) {
+    if(!CreatePipe(&stdout_rd_p, &stdout_wr_p, &security_attributes, 0)
+            || !SetHandleInformation(stdout_rd_p, HANDLE_FLAG_INHERIT, 0)
+            ) {
       return 0;
     }
   }
   if(stderr_fd) {
-    if(!CreatePipe(&stderr_rd_p, &stderr_wr_p, &security_attributes, 0) ||
-       !SetHandleInformation(stderr_rd_p, HANDLE_FLAG_INHERIT, 0)) {
+    if(!CreatePipe(&stderr_rd_p, &stderr_wr_p, &security_attributes, 0)
+            || !SetHandleInformation(stderr_rd_p, HANDLE_FLAG_INHERIT, 0)
+            ) {
       return 0;
     }
   }
+
+  /// Banksia: stderr not read is the NUL device, not no handle at all. With none,
+  /// a child whose stderr is invalid fails as soon as it uses it: a Python engine dies starting a
+  /// subprocess ("OSError: [WinError 6] The handle is invalid"); a console gives such programs
+  /// a handle
+  if(!stderr_fd && (stdin_fd || stdout_fd))
+    *(&stderr_wr_p) = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &security_attributes,
+                                  OPEN_EXISTING, 0, nullptr);
 
   PROCESS_INFORMATION process_info;
   STARTUPINFO startup_info;
@@ -129,13 +199,98 @@ Process::id_type Process::open(const string_type &command, const string_type &pa
     environment_str += '\0';
 #endif
   }
-  BOOL bSuccess = CreateProcess(nullptr, process_command.empty() ? nullptr : &process_command[0], nullptr, nullptr, true, CREATE_NO_WINDOW,
-                                environment_str.empty() ? nullptr : &environment_str[0], path.empty() ? nullptr : path.c_str(), &startup_info, &process_info);
+  // CREATE_SUSPENDED so the child can be put in the job before it runs its
+  // first instruction. Assigning afterwards leaves a window in which the child
+  // could spawn a helper that escapes the job -- which is precisely the case
+  // that leaks NN backends and launcher-style engines.
+  DWORD creationFlags = stdin_fd || stdout_fd || stderr_fd ? (CREATE_NEW_PROCESS_GROUP|CREATE_NO_WINDOW) : 0;
+  creationFlags |= CREATE_SUSPENDED;
 
-  if(!bSuccess)
+  // Hand the child its three pipe ends and nothing else.
+  //
+  // bInheritHandles must be TRUE for the pipes, and on its own that passes on
+  // EVERY inheritable handle in this process -- and files the C runtime opens
+  // (fopen, std::ofstream) are inheritable. An engine started while the manager
+  // was writing its resume file kept that file open for as long as the engine
+  // ran, and every later save failed with a sharing violation (Windows error
+  // 32) for seconds at a time: 2-12 "cannot move ... into place" per small
+  // tournament at concurrency 4, measured. It is also why the same
+  // tournament at concurrency 1 had never failed. PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+  // limits inheritance to the handles listed.
+  STARTUPINFOEX startup_info_ex;
+  ZeroMemory(&startup_info_ex, sizeof(startup_info_ex));
+  startup_info_ex.StartupInfo = startup_info;
+  startup_info_ex.StartupInfo.cb = sizeof(startup_info_ex);
+
+  HANDLE inherited[3];
+  DWORD inheritedCnt = 0;
+  for(HANDLE h : {static_cast<HANDLE>(stdin_rd_p), static_cast<HANDLE>(stdout_wr_p), static_cast<HANDLE>(stderr_wr_p)}) {
+    if(h != INVALID_HANDLE_VALUE && h != NULL)
+      inherited[inheritedCnt++] = h;
+  }
+
+  std::vector<char> attributeBuffer;
+  LPPROC_THREAD_ATTRIBUTE_LIST attributeList = nullptr;
+  if(inheritedCnt > 0 && !config.inherit_file_descriptors) {
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
+    attributeBuffer.resize(size);
+    attributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeBuffer.data());
+    const bool initialized = size > 0 && InitializeProcThreadAttributeList(attributeList, 1, 0, &size);
+    if(initialized && UpdateProcThreadAttribute(attributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                                inheritedCnt * sizeof(HANDLE), nullptr, nullptr)) {
+      startup_info_ex.lpAttributeList = attributeList;
+      creationFlags |= EXTENDED_STARTUPINFO_PRESENT;
+    } else {
+      // Not fatal: fall back to inheriting everything, as before.
+      if(initialized)
+        DeleteProcThreadAttributeList(attributeList);
+      attributeList = nullptr;
+    }
+  }
+
+  // Never let Windows show a system error box for a program we start. A program for another machine type (an ARM64 build
+  // beside the x64 one), one that needs a missing DLL (texel64cl: msmpi.dll) or was linked
+  // against another C++ runtime ("Entry Point Not Found") made Windows show a modal box and wait
+  // for a click: CreateProcess itself waits for the machine-type box, the child's loader for the
+  // DLL ones. Engine detection, a game or a tournament then froze, often with the box hidden
+  // behind other windows. With SEM_FAILCRITICALERRORS CreateProcess fails instead (the reason is
+  // kept in data.open_error), and the child, which inherits the process's error mode, exits at
+  // once with an NTSTATUS code (0xC0000135, 0xC0000139...) that the caller reports. The thread's
+  // mode covers this call; the process's is what the child inherits (set once, never cleared:
+  // it only turns those boxes into failed calls in this program too).
+  static const bool errorModeSet = [] {
+    SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS);
+    return true;
+  }();
+  (void)errorModeSet;
+  DWORD oldThreadErrorMode = 0;
+  const bool threadErrorModeSet = SetThreadErrorMode(SEM_FAILCRITICALERRORS, &oldThreadErrorMode);
+
+  BOOL bSuccess = CreateProcess(nullptr, process_command.empty() ? nullptr : &process_command[0], nullptr, nullptr,
+                                stdin_fd || stdout_fd || stderr_fd || config.inherit_file_descriptors, // Cannot be false when stdout, stderr or stdin is used
+                                creationFlags,
+                                environment_str.empty() ? nullptr : &environment_str[0],
+                                path.empty() ? nullptr : path.c_str(),
+                                attributeList ? &startup_info_ex.StartupInfo : &startup_info, &process_info);
+
+  const DWORD createError = bSuccess ? 0 : GetLastError();
+  if(threadErrorModeSet)
+    SetThreadErrorMode(oldThreadErrorMode, nullptr);
+
+  if(attributeList)
+    DeleteProcThreadAttributeList(attributeList);
+
+  if(!bSuccess) {
+    data.open_error = createError;
     return 0;
-  else
-    CloseHandle(process_info.hThread);
+  }
+
+  if(HANDLE job = bsgEngineJob())
+    AssignProcessToJobObject(job, process_info.hProcess);
+
+  ResumeThread(process_info.hThread);
+  CloseHandle(process_info.hThread);
 
   if(stdin_fd)
     *stdin_fd = stdin_wr_p.detach();
@@ -196,6 +351,10 @@ int Process::get_exit_status() noexcept {
   close_fds();
 
   return static_cast<int>(exit_status);
+}
+
+int Process::get_term_signal() const noexcept {
+  return 0;
 }
 
 bool Process::try_get_exit_status(int &exit_status) noexcept {
@@ -267,6 +426,7 @@ void Process::close_stdin() noexcept {
     stdin_fd.reset();
   }
 }
+
 
 //Based on http://stackoverflow.com/a/1173396
 void Process::kill(bool /*force*/) noexcept {

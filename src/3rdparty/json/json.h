@@ -158,8 +158,15 @@ public:
    * The pointer argument is tagged as "volatile" to prevent the
    * compiler optimizing out this critical step.
    */
-  void deallocate(volatile pointer p, size_type n) {
-    std::memset(p, 0, n * sizeof(T));
+  void deallocate(pointer p, size_type n) {
+    // Local change: the parameter was `volatile pointer`, which C++20
+    // deprecates -- 86 warnings in one build of this project. The intent, not
+    // letting the compiler drop the wipe, is kept by writing through a
+    // volatile view of the bytes, which is what actually guarantees it.
+    volatile unsigned char* q = reinterpret_cast<volatile unsigned char*>(p);
+    for (size_type i = 0, bytes = n * sizeof(T); i < bytes; ++i) {
+      q[i] = 0;
+    }
     // free using "global operator delete"
     ::operator delete(p);
   }

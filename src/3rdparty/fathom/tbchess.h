@@ -79,10 +79,10 @@ enum Piece {
 #else
 typedef enum Color { BLACK, WHITE } Color;
 typedef enum PieceType { PAWN=1, KNIGHT, BISHOP, ROOK, QUEEN, KING } PieceType;
-typedef enum Piece {
+typedef enum PieceG {
   W_PAWN = 1, W_KNIGHT, W_BISHOP, W_ROOK, W_QUEEN, W_KING,
   B_PAWN = 9, B_KNIGHT, B_BISHOP, B_ROOK, B_QUEEN, B_KING
-} Piece;
+} PieceG;
 #endif
 
 static inline Color ColorOfPiece(int piece) {

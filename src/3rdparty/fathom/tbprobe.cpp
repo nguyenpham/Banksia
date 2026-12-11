@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <shared_mutex>
 
 #if (defined _WIN32) && (defined UNICODE)
 #include <locale>
@@ -47,6 +48,23 @@
 #define TB_MAX_PIECE (TB_PIECES < 7 ? 254 : 650)
 #define TB_MAX_PAWN  (TB_PIECES < 7 ? 256 : 861)
 #define TB_MAX_SYMS  4096
+
+/*
+ * Upper bound on how many tables may be memory-mapped at the same time.
+ * Every mapped table costs a file mapping (kernel VMA + page-table entries,
+ * plus a retained file handle mapping on Windows) and a small malloc'ed
+ * PairsData block per sub-table. With 6/7-men sets a long session can
+ * otherwise touch thousands of tables and never release a single one.
+ * When the budget is exceeded the least recently used tables are unmapped.
+ */
+/*
+ * 1024 holds the whole 3-6 men set (1,020 files). It was 192 once,
+ * fewer than the 290 files of the 3-5 men set: probing across endgames kept
+ * unmapping and re-mapping tables and root probes ran 2x slower.
+ */
+#ifndef TB_MAX_MAPPED_TABLES
+#define TB_MAX_MAPPED_TABLES 1024
+#endif
 
 #define TB_MAX_CAPTURES             64
 
@@ -117,14 +135,12 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#define SEP_CHAR ':'
 #define FD int
 #define FD_ERR -1
 typedef size_t map_t;
 #else
 #define NOMINMAX
 #include <windows.h>
-#define SEP_CHAR ';'
 #define FD HANDLE
 #define FD_ERR INVALID_HANDLE_VALUE
 typedef HANDLE map_t;
@@ -292,14 +308,19 @@ static uint32_t from_be_u32(uint32_t input) {
 
 #endif
 
+/* The table data is not aligned: copy before reading (upstream Fathom c9c6fef). */
 inline static uint32_t read_le_u32(void *p)
 {
-    return from_le_u32(*(uint32_t *)p);
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return from_le_u32(v);
 }
 
 inline static uint16_t read_le_u16(void *p)
 {
-    return from_le_u16(*(uint16_t *)p);
+    uint16_t v;
+    memcpy(&v, p, sizeof(v));
+    return from_le_u16(v);
 }
 
 static size_t file_size(FD fd) {
@@ -323,22 +344,66 @@ static size_t file_size(FD fd) {
 static LOCK_T tbMutex;
 #endif
 
+namespace Tablebase {
+    std::vector<SyzygyInfoRec> syzygyInfoVec;
+    std::vector<std::string> syzygyPathVec;
+    std::vector<SyzygyInfoRec> syzygyAllVec;
+
+    int tbNumPiece = 0, tbNumPawn = 0;
+    int numWdl = 0, numDtm = 0, numDtz = 0;
+    int missingCnt = 0, fileCnt = 0, endgameCnt = 0;
+
+
+    void syzygyAllVec_clearFlag(int f)
+    {
+        for(auto && r : syzygyAllVec) {
+            r.flag &= ~f;
+        }
+    }
+
+    void syzygyAllVec_addFlag(int f)
+    {
+        for(auto && r : syzygyAllVec) {
+            r.flag |= f;
+        }
+    }
+
+    void syzygyAllVec_addFlagWithName(const std::string& name, int f)
+    {
+        for(auto && r : syzygyAllVec) {
+            if (r.name == name) {
+                r.flag |= f;
+                break;
+            }
+        }
+    }
+
+    void syzygyAllVec_clearFlagWithName(const std::string& name, int f)
+    {
+        for(auto && r : syzygyAllVec) {
+            if (r.name == name) {
+                r.flag &= ~f;
+                break;
+            }
+        }
+    }
+
+}
 
 using namespace Tablebase;
 
+
+
 static int initialized = 0;
 static std::string pathString;
-static std::vector<std::string> paths;
-static int missingCnt = 0;
 
-std::vector<std::string> missingVec;
 
 static FD open_tb(const std::string& str, const std::string& suffix)
 {
     FD fd;
     std::string file;
     
-    for (auto && path : paths) {
+    for (auto && path : syzygyPathVec) {
         file = path;
         
 #ifdef _WIN32
@@ -416,7 +481,7 @@ static void *map_file(FD fd, map_t *mapping)
 static void unmap_file(void *data, map_t size)
 {
     if (!data) return;
-    if (!munmap(data, size)) {
+    if (munmap(data, size) != 0) { // was !munmap(): printed on success (upstream Fathom 6a54366)
         perror("munmap");
     }
 }
@@ -437,9 +502,13 @@ static void unmap_file(void *data, map_t mapping)
 
 int TB_MaxCardinality = 0, TB_MaxCardinalityDTM = 0;
 int SyzygyTablebase::TB_LARGEST = 0;
+int SyzygyTablebase::probe_wdl_hit = 0;
+
+
 //extern int TB_CardinalityDTM;
 
-static const char *tbSuffix[] = { ".rtbw", ".rtbm", ".rtbz" };
+extern const char *tbSuffix[];
+const char *tbSuffix[] = { ".rtbw", ".rtbm", ".rtbz" };
 static uint32_t tbMagic[] = { 0x5d23e871, 0x88ac504b, 0xa50c66d7 };
 
 enum { WDL, DTM, DTZ };
@@ -473,9 +542,16 @@ struct BaseEntry {
     uint64_t key;
     uint8_t *data[3];
     map_t mapping[3];
-    
+
     std::atomic<bool> ready[3];
-    
+
+    /* Set when init_table() failed for that type, so we do not retry
+     * mapping a corrupted/unreadable file on every single probe. */
+    std::atomic<bool> failed[3];
+
+    /* Tick of the last probe that used this table, for LRU eviction. */
+    std::atomic<uint64_t> lastUsed[3];
+
     uint8_t num;
     bool symmetric, hasPawns, hasDtm, hasDtz;
     union {
@@ -511,12 +587,27 @@ struct TbHashEntry {
     struct BaseEntry *ptr;
 };
 
-static int tbNumPiece, tbNumPawn;
-static int numWdl, numDtm, numDtz;
-
 static struct PieceEntry *pieceEntry;
 static struct PawnEntry *pawnEntry;
 static struct TbHashEntry tbHash[1 << TB_HASHBITS];
+
+/*
+ * Bookkeeping for the mapped-table budget.
+ *
+ * mappedVec / mappedCount are guarded by tbMutex.
+ *
+ * tbDataMutex guards the *contents* of a mapped table: probes hold it shared
+ * for as long as they dereference table data, eviction takes it exclusively so
+ * it can never unmap memory a probe is still reading. Lock order is always
+ * tbMutex -> tbDataMutex; probes never take tbMutex while holding tbDataMutex.
+ */
+static std::vector<std::pair<struct BaseEntry *, int>> mappedVec;
+static int maxMappedTables = TB_MAX_MAPPED_TABLES;
+static std::atomic<uint64_t> tbProbeTick{0};
+
+#ifndef TB_NO_THREADS
+static std::shared_mutex tbDataMutex;
+#endif
 
 static void init_indices(void);
 
@@ -704,8 +795,27 @@ static void prt_str(const Pos *pos, char *str, bool flip)
     *str++ = 0;
 }
 
-static bool test_tb(const std::string& str, const std::string& suffix)
+void SyzygyTablebase::updateChecksum(const std::string& fileName, bool good)
 {
+    auto p = fileName.find('.');
+    if (p == std::string::npos) return;
+    auto name = fileName.substr(0, p);
+
+    for (auto && r : syzygyInfoVec) {
+        if (r.name == name) {
+            auto ext = fileName.substr(p);
+            auto sh =  ext == tbSuffix[0] ? 0 : (2 * 8);
+            r.flag &= ~((TBFlag_checksum_checked|TBFlag_checksum_good|TBFlag_checksum_bad) << sh);
+            auto k = TBFlag_checksum_checked | (good ? TBFlag_checksum_good : TBFlag_checksum_bad);
+            r.flag |= k << sh;
+            return;
+        }
+    }
+}
+
+static bool test_tb(const std::string& str, int suffixIdx, SyzygyInfoRec& rec)
+{
+    auto suffix = tbSuffix[suffixIdx];
     FD fd = open_tb(str, suffix);
     if (fd != FD_ERR) {
         size_t size = file_size(fd);
@@ -713,6 +823,9 @@ static bool test_tb(const std::string& str, const std::string& suffix)
         if ((size & 63) != 16) {
             std::cerr << "Incomplete tablebase file " << str << "." << suffix << std::endl;
             fd = FD_ERR;
+        } else {
+            rec.size = size;
+            rec.flag |= TBFlag_exist << (suffixIdx * 8);
         }
     }
     return fd != FD_ERR;
@@ -725,26 +838,62 @@ static void *map_tb(const char *name, const char *suffix, map_t *mapping)
         return NULL;
     
     void *data = map_file(fd, mapping);
+
+    /* map_file() closes the descriptor itself on its own failure paths. */
     if (data == NULL) {
         fprintf(stderr, "Could not map %s%s into memory.\n", name, suffix);
-        exit(EXIT_FAILURE);
+        return NULL;
     }
-    
+
     close_tb(fd);
-    
+
     return data;
 }
 
-static void add_to_hash(struct BaseEntry *ptr, uint64_t key)
+/*
+ * Insert a key into the open-addressed hash table.
+ *
+ * Returns false when the entry could not be inserted: either the key is
+ * already present (init is idempotent) or the table is full. The probe loop
+ * is bounded -- the original unbounded `while (tbHash[idx].ptr)` spins forever
+ * once every slot is taken, which is reachable whenever tbInit() is called
+ * more times than the table has slots.
+ */
+static bool add_to_hash(struct BaseEntry *ptr, uint64_t key)
 {
-    int idx;
-    
-    idx = key >> (64 - TB_HASHBITS);
-    while (tbHash[idx].ptr)
-        idx = (idx + 1) & ((1 << TB_HASHBITS) - 1);
-    
-    tbHash[idx].key = key;
-    tbHash[idx].ptr = ptr;
+    const int mask = (1 << TB_HASHBITS) - 1;
+    int idx = key >> (64 - TB_HASHBITS);
+
+    for (int i = 0; i <= mask; i++) {
+        if (!tbHash[idx].ptr) {
+            tbHash[idx].key = key;
+            tbHash[idx].ptr = ptr;
+            return true;
+        }
+        if (tbHash[idx].key == key)
+            return false; // already registered
+        idx = (idx + 1) & mask;
+    }
+
+    fprintf(stderr, "Syzygy hash table full, ignoring key %llu.\n",
+            (unsigned long long)key);
+    return false;
+}
+
+/* Is this material key already registered? Used to keep tbInit() idempotent. */
+static struct BaseEntry *find_in_hash(uint64_t key)
+{
+    const int mask = (1 << TB_HASHBITS) - 1;
+    int idx = key >> (64 - TB_HASHBITS);
+
+    for (int i = 0; i <= mask; i++) {
+        if (!tbHash[idx].ptr)
+            return NULL;
+        if (tbHash[idx].key == key)
+            return tbHash[idx].ptr;
+        idx = (idx + 1) & mask;
+    }
+    return NULL;
 }
 
 #define pchr(i) piece_to_char[QUEEN - (i)]
@@ -752,11 +901,35 @@ static void add_to_hash(struct BaseEntry *ptr, uint64_t key)
 
 void SyzygyTablebase::init_tb(const std::string& str)
 {
-    if (!test_tb(str, tbSuffix[WDL])) {
-        missingVec.push_back(str);
-        return;
+    auto rec = tbInit(str);
+    syzygyInfoVec.push_back(rec);
+    syzygyAllVec.push_back(rec);
+}
+
+SyzygyInfoRec SyzygyTablebase::tbInit(const std::string& str)
+{
+    SyzygyInfoRec rec;
+    rec.name = str;
+//    syzygyNameVec.push_back(str);
+
+    auto ok = test_tb(str, WDL, rec);
+    if (!ok) {
+        return rec;
     }
-    
+
+    /*
+     * Callable from outside tb_init() (e.g. when a downloaded file lands)
+     * while engine threads are probing, so the shared tables need guarding.
+     */
+#ifndef TB_NO_THREADS
+    std::lock_guard<LOCK_T> initGuard(tbMutex);
+#endif
+
+    /* tb_init() has not run yet: nowhere to register the entry. */
+    if (!pieceEntry || !pawnEntry) {
+        return rec;
+    }
+
     int pcs[16];
     for (int i = 0; i < 16; i++)
         pcs[i] = 0;
@@ -774,9 +947,38 @@ void SyzygyTablebase::init_tb(const std::string& str)
     
     uint64_t key = calc_key_from_pcs(pcs, false);
     uint64_t key2 = calc_key_from_pcs(pcs, true);
-    
+
     bool hasPawns = pcs[W_PAWN] || pcs[B_PAWN];
-    
+
+    /*
+     * This function is also called incrementally (e.g. after a tablebase file
+     * finishes downloading), so it must be idempotent. Re-registering a key
+     * that is already known used to append another entry and another pair of
+     * hash slots every time, growing tbNumPiece/tbNumPawn without bound.
+     */
+    if (struct BaseEntry *known = find_in_hash(key)) {
+        /* Always re-test so `rec` carries the current per-file flags back to
+         * the caller (the download UI reads them); only move the counters when
+         * a file that was previously absent has appeared. */
+        bool hasDtm = test_tb(str, DTM, rec);
+        bool hasDtz = test_tb(str, DTZ, rec);
+
+        if (hasDtm && !known->hasDtm) numDtm++;
+        if (hasDtz && !known->hasDtz) numDtz++;
+        known->hasDtm = hasDtm;
+        known->hasDtz = hasDtz;
+        return rec;
+    }
+
+    /*
+     * Guard the fixed-size entry arrays. Overrunning them is a heap overflow,
+     * not merely a lost table.
+     */
+    if (hasPawns ? tbNumPawn >= TB_MAX_PAWN : tbNumPiece >= TB_MAX_PIECE) {
+        fprintf(stderr, "Too many Syzygy tablebases, ignoring %s.\n", str.c_str());
+        return rec;
+    }
+
     struct BaseEntry *be = hasPawns ? &pawnEntry[tbNumPawn++].be : &pieceEntry[tbNumPiece++].be;
     be->hasPawns = hasPawns;
     be->key = key;
@@ -786,8 +988,8 @@ void SyzygyTablebase::init_tb(const std::string& str)
         be->num += pcs[i];
     
     numWdl++;
-    numDtm += be->hasDtm = test_tb(str, tbSuffix[DTM]);
-    numDtz += be->hasDtz = test_tb(str, tbSuffix[DTZ]);
+    numDtm += be->hasDtm = test_tb(str, DTM, rec);
+    numDtz += be->hasDtz = test_tb(str, DTZ, rec);
     
     if (be->num > TB_MaxCardinality) {
         TB_MaxCardinality = be->num;
@@ -797,9 +999,14 @@ void SyzygyTablebase::init_tb(const std::string& str)
             TB_MaxCardinalityDTM = be->num;
         }
     
-    for (int type = 0; type < 3; type++)
-        atomic_init(&be->ready[type], false);
-    
+    for (int type = 0; type < 3; type++) {
+        atomic_store_explicit(&be->ready[type], false, std::memory_order_relaxed);
+        atomic_store_explicit(&be->failed[type], false, std::memory_order_relaxed);
+        atomic_store_explicit(&be->lastUsed[type], (uint64_t)0, std::memory_order_relaxed);
+        be->data[type] = NULL;
+        be->mapping[type] = 0;
+    }
+
     if (!be->hasPawns) {
         int j = 0;
         for (int i = 0; i < 16; i++)
@@ -815,6 +1022,8 @@ void SyzygyTablebase::init_tb(const std::string& str)
     add_to_hash(be, key);
     if (key != key2)
         add_to_hash(be, key2);
+
+    return rec;
 }
 
 #define PIECE(x) ((struct PieceEntry *)(x))
@@ -832,21 +1041,71 @@ struct EncInfo *first_ei(struct BaseEntry *be, const int type)
     : &PIECE(be)->ei[type == WDL ? 0 : type == DTM ? 2 : 4];
 }
 
-static void free_tb_entry(struct BaseEntry *be)
+/*
+ * Release one mapped table. The caller must guarantee no probe is reading it
+ * (hold tbDataMutex exclusively, or be past the point where probes can run).
+ */
+static void free_tb_table(struct BaseEntry *be, int type)
 {
-    for (int type = 0; type < 3; type++) {
-        if (atomic_load_explicit(&be->ready[type], std::memory_order_relaxed)) {
-            unmap_file((void*)(be->data[type]), be->mapping[type]);
-            int num = num_tables(be, type);
-            struct EncInfo *ei = first_ei(be, type);
-            for (int t = 0; t < num; t++) {
-                free(ei[t].precomp);
-                if (type != DTZ)
-                    free(ei[num + t].precomp);
-            }
-            atomic_store_explicit(&be->ready[type], false, std::memory_order_relaxed);
+    if (!atomic_load_explicit(&be->ready[type], std::memory_order_relaxed))
+        return;
+
+    atomic_store_explicit(&be->ready[type], false, std::memory_order_relaxed);
+
+    unmap_file((void*)(be->data[type]), be->mapping[type]);
+    be->data[type] = NULL;
+    be->mapping[type] = 0;
+
+    int num = num_tables(be, type);
+    struct EncInfo *ei = first_ei(be, type);
+    for (int t = 0; t < num; t++) {
+        free(ei[t].precomp);
+        ei[t].precomp = NULL;
+        if (type != DTZ) {
+            free(ei[num + t].precomp);
+            ei[num + t].precomp = NULL;
         }
     }
+}
+
+static void free_tb_entry(struct BaseEntry *be)
+{
+    for (int type = 0; type < 3; type++)
+        free_tb_table(be, type);
+}
+
+/*
+ * Drop the least recently used mapped tables until we are back under budget.
+ * Called with tbMutex held; takes tbDataMutex exclusively so that no probe can
+ * be dereferencing the memory we are about to unmap.
+ *
+ * We evict in batches (down to 3/4 of the budget) so a probe pattern that
+ * cycles over slightly more tables than the budget does not unmap and remap on
+ * every single probe.
+ */
+static void evict_tb_tables_if_needed(void)
+{
+    if (maxMappedTables <= 0 || (int)mappedVec.size() <= maxMappedTables)
+        return;
+
+    const size_t target = (size_t)maxMappedTables * 3 / 4;
+
+    std::sort(mappedVec.begin(), mappedVec.end(),
+              [](const std::pair<struct BaseEntry *, int>& a,
+                 const std::pair<struct BaseEntry *, int>& b) {
+        return atomic_load_explicit(&a.first->lastUsed[a.second], std::memory_order_relaxed)
+             < atomic_load_explicit(&b.first->lastUsed[b.second], std::memory_order_relaxed);
+    });
+
+    size_t evictCnt = mappedVec.size() - target;
+
+#ifndef TB_NO_THREADS
+    std::unique_lock<std::shared_mutex> guard(tbDataMutex);
+#endif
+    for (size_t i = 0; i < evictCnt; i++)
+        free_tb_table(mappedVec[i].first, mappedVec[i].second);
+
+    mappedVec.erase(mappedVec.begin(), mappedVec.begin() + evictCnt);
 }
 
 std::vector<std::string> splitString(const std::string &s, char delim)
@@ -864,7 +1123,12 @@ std::vector<std::string> splitString(const std::string &s, char delim)
 
 bool SyzygyTablebase::tb_init(const std::string& path)
 {
-    if (!initialized) {
+    if (pathString == path) {
+        return true;
+    }
+    
+    if (initialized) {
+    } else {
         init_indices();
         king_attacks_init();
         knight_attacks_init();
@@ -876,24 +1140,40 @@ bool SyzygyTablebase::tb_init(const std::string& path)
     
     // if pathString is set, we need to clean up first.
     if (!pathString.empty()) {
-        
-        for (int i = 0; i < tbNumPiece; i++)
-            free_tb_entry((struct BaseEntry *)&pieceEntry[i]);
-        for (int i = 0; i < tbNumPawn; i++)
-            free_tb_entry((struct BaseEntry *)&pawnEntry[i]);
-        
+
+        {
+#ifndef TB_NO_THREADS
+            std::lock_guard<LOCK_T> initGuard(tbMutex);
+            std::unique_lock<std::shared_mutex> dataGuard(tbDataMutex);
+#endif
+            for (int i = 0; i < tbNumPiece; i++)
+                free_tb_entry((struct BaseEntry *)&pieceEntry[i]);
+            for (int i = 0; i < tbNumPawn; i++)
+                free_tb_entry((struct BaseEntry *)&pawnEntry[i]);
+
+            mappedVec.clear();
+            mappedVec.shrink_to_fit();
+        }
+
         LOCK_DESTROY(tbMutex);
-        
+
         pathString.clear();
         numWdl = numDtm = numDtz = 0;
+
+        TB_MaxCardinality = 0; TB_MaxCardinalityDTM = 0;
+        SyzygyTablebase::TB_LARGEST = 0;
+        SyzygyTablebase::probe_wdl_hit = 0;
     }
-    
+
     // if path is an empty string or equals "<empty>", we are done.
     //    const char *p = path;
     if (path.empty() || path == "<empty>") return true;
-    
+
+    syzygyInfoVec.clear();
+    syzygyAllVec.clear();
+
     pathString = path;
-    paths = splitString(pathString, SEP_CHAR);
+    syzygyPathVec = splitString(pathString, SEP_CHAR);
     
     LOCK_INIT(tbMutex);
     
@@ -902,11 +1182,18 @@ bool SyzygyTablebase::tb_init(const std::string& path)
     TB_LARGEST = 0;
     
     if (!pieceEntry) {
-        pieceEntry = (struct PieceEntry*)malloc(TB_MAX_PIECE * sizeof(*pieceEntry));
-        pawnEntry = (struct PawnEntry*)malloc(TB_MAX_PAWN * sizeof(*pawnEntry));
+        /* calloc, not malloc: tbInit() only fills the fields it knows about,
+         * and free_tb_entry() must never chase an uninitialised pointer. */
+        pieceEntry = (struct PieceEntry*)calloc(TB_MAX_PIECE, sizeof(*pieceEntry));
+        pawnEntry = (struct PawnEntry*)calloc(TB_MAX_PAWN, sizeof(*pawnEntry));
         if (!pieceEntry || !pawnEntry) {
-            fprintf(stderr, "Out of memory.\n");
-            exit(EXIT_FAILURE);
+            /* Do not kill the host application: report failure and let the
+             * caller run without tablebases. */
+            fprintf(stderr, "Out of memory allocating Syzygy tablebase entries.\n");
+            free(pieceEntry); pieceEntry = NULL;
+            free(pawnEntry);  pawnEntry = NULL;
+            pathString.clear();
+            return false;
         }
     }
     
@@ -1029,14 +1316,46 @@ bool SyzygyTablebase::tb_init(const std::string& path)
         TB_LARGEST = TB_MaxCardinalityDTM;
     }
     
-    missingCnt = 0;
-    if (!missingVec.empty()) {
-        for(auto && s : missingVec) {
-            if (int(s.length()) - 1 <= TB_LARGEST) {
-                missingCnt++;
+//    fileCnt = 0; endgameCnt = 0; missingCnt = 0;
+    if (!TB_LARGEST) {
+        syzygyInfoVec.clear();
+    } else if (TB_LARGEST <= 7) {
+        for(int i = syzygyInfoVec.size() - 1; i >= 0; --i) {
+            auto rec = syzygyInfoVec.at(i);
+            if (rec.name.size() - 1 > TB_LARGEST) {
+                syzygyInfoVec.erase(syzygyInfoVec.begin() + i);
+                continue;
+            }
+            if (rec.flag) {
+                endgameCnt++;
+                if ((rec.flag & (1 << (8 * WDL))) == 0) {
+                    missingCnt++;
+                } else {
+                    fileCnt++;
+                }
+                if ((rec.flag & (1 << (8 * DTZ))) == 0) {
+                    missingCnt++;
+                } else {
+                    fileCnt++;
+                }
+            } else {
+                missingCnt += 2;
             }
         }
     }
+    
+//    if (!syzygyMissingFileVec.empty()) {
+//        for(auto && s : syzygyMissingFileVec) {
+//            if (int(s.length()) - 1 <= TB_LARGEST) {
+//                missingCnt++;
+//            }
+//        }
+//    }
+//    std::cout << "SyzygyTablebase::init_tb, syzygyFileVec sz: " << syzygyInfoVec.size()
+//    << ", fileCnt: " << fileCnt
+//    << ", endgameCnt: " << endgameCnt
+//    << ", missingCnt: " << missingCnt
+//    << std::endl;
     return true;
 }
 
@@ -1050,8 +1369,51 @@ std::string SyzygyTablebase::toString()
 void SyzygyTablebase::tb_free(void)
 {
     tb_init("");
+
+    /* Must be cleared: tb_init() decides whether to allocate by testing
+     * `pieceEntry` for NULL, so leaving these dangling makes any later
+     * tb_init() call write through freed pointers. */
     free(pieceEntry);
+    pieceEntry = NULL;
     free(pawnEntry);
+    pawnEntry = NULL;
+
+    tbNumPiece = tbNumPawn = 0;
+
+    for (int i = 0; i < (1 << TB_HASHBITS); i++) {
+        tbHash[i].key = 0;
+        tbHash[i].ptr = NULL;
+    }
+}
+
+void SyzygyTablebase::tb_release_memory(void)
+{
+#ifndef TB_NO_THREADS
+    std::lock_guard<LOCK_T> initGuard(tbMutex);
+    std::unique_lock<std::shared_mutex> dataGuard(tbDataMutex);
+#endif
+    for (auto&& m : mappedVec)
+        free_tb_table(m.first, m.second);
+
+    mappedVec.clear();
+    mappedVec.shrink_to_fit();
+}
+
+void SyzygyTablebase::tb_set_max_mapped_tables(int n)
+{
+#ifndef TB_NO_THREADS
+    std::lock_guard<LOCK_T> initGuard(tbMutex);
+#endif
+    maxMappedTables = n;
+    evict_tb_tables_if_needed();
+}
+
+int SyzygyTablebase::tb_mapped_table_count(void)
+{
+#ifndef TB_NO_THREADS
+    std::lock_guard<LOCK_T> initGuard(tbMutex);
+#endif
+    return (int)mappedVec.size();
 }
 
 static const int8_t OffDiag[] = {
@@ -1482,6 +1844,7 @@ static struct PairsData *setup_pairs(uint8_t **ptr, size_t tb_size,
     *flags = data[0];
     if (data[0] & 0x80) {
         d = (struct PairsData*)malloc(sizeof(struct PairsData));
+        if (!d) return NULL;
         d->idxBits = 0;
         d->constValue[0] = type == WDL ? data[1] : 0;
         d->constValue[1] = 0;
@@ -1498,7 +1861,17 @@ static struct PairsData *setup_pairs(uint8_t **ptr, size_t tb_size,
     int minLen = data[9];
     int h = maxLen - minLen + 1;
     uint32_t numSyms = (uint32_t)read_le_u16(data + 10 + 2 * h);
+
+    /* Values read straight out of the file. A corrupted or truncated table
+     * must not be able to overrun `tmp` below (the original code only had an
+     * assert here, which is compiled out in release builds). */
+    if (numSyms >= TB_MAX_SYMS || h <= 0) {
+        fprintf(stderr, "Corrupted table (bad symbol count).\n");
+        return NULL;
+    }
+
     d = (struct PairsData*)malloc(sizeof(struct PairsData) + h * sizeof(uint64_t) + numSyms);
+    if (!d) return NULL;
     d->blockSize = blockSize;
     d->idxBits = idxBits;
     d->offset = (uint16_t *)(&data[10]);
@@ -1512,7 +1885,6 @@ static struct PairsData *setup_pairs(uint8_t **ptr, size_t tb_size,
     size[1] = 2ULL * numBlocks;
     size[2] = (size_t)realNumBlocks << blockSize;
     
-    assert(numSyms < TB_MAX_SYMS);
     char tmp[TB_MAX_SYMS];
     memset(tmp, 0, numSyms);
     for (uint32_t s = 0; s < numSyms; s++)
@@ -1542,6 +1914,7 @@ static bool init_table(struct BaseEntry *be, const char *str, int type)
     if (read_le_u32(data) != tbMagic[type]) {
         fprintf(stderr, "Corrupted table.\n");
         unmap_file((void*)data, be->mapping[type]);
+        be->mapping[type] = 0;
         return false;
     }
     
@@ -1567,21 +1940,51 @@ static bool init_table(struct BaseEntry *be, const char *str, int type)
     data += (uintptr_t)data & 1;
     
     size_t size[6][2][3];
+
+    /* Pre-clear so the failure path below can free unconditionally. */
     for (int t = 0; t < num; t++) {
+        ei[t].precomp = NULL;
+        if (type != DTZ)
+            ei[num + t].precomp = NULL;
+    }
+
+    bool ok = true;
+    for (int t = 0; t < num && ok; t++) {
         uint8_t flags;
         ei[t].precomp = setup_pairs(&data, tb_size[t][0], size[t][0], &flags, type);
+        if (!ei[t].precomp) {
+            ok = false;
+            break;
+        }
         if (type == DTZ) {
             if (!be->hasPawns)
                 PIECE(be)->dtzFlags = flags;
             else
                 PAWN(be)->dtzFlags[t] = flags;
         }
-        if (split)
+        if (split) {
             ei[num + t].precomp = setup_pairs(&data, tb_size[t][1], size[t][1], &flags, type);
-        else if (type != DTZ)
+            if (!ei[num + t].precomp)
+                ok = false;
+        } else if (type != DTZ)
             ei[num + t].precomp = NULL;
     }
-    
+
+    if (!ok) {
+        for (int t = 0; t < num; t++) {
+            free(ei[t].precomp);
+            ei[t].precomp = NULL;
+            if (type != DTZ) {
+                free(ei[num + t].precomp);
+                ei[num + t].precomp = NULL;
+            }
+        }
+        unmap_file((void*)be->data[type], be->mapping[type]);
+        be->data[type] = NULL;
+        be->mapping[type] = 0;
+        return false;
+    }
+
     if (type == DTM && !be->dtmLossOnly) {
         uint16_t *map = (uint16_t *)data;
         *(be->hasPawns ? &PAWN(be)->dtmMap : &PIECE(be)->dtmMap) = map;
@@ -1589,12 +1992,12 @@ static bool init_table(struct BaseEntry *be, const char *str, int type)
         : &PIECE(be)->dtmMapIdx;
         for (int t = 0; t < num; t++) {
             for (int i = 0; i < 2; i++) {
-                mapIdx[t][0][i] = (uint16_t)(data + 1 - (uint8_t*)map);
+                mapIdx[t][0][i] = (uint16_t)((uint16_t *)data + 1 - map);
                 data += 2 + 2 * read_le_u16(data);
             }
             if (split) {
                 for (int i = 0; i < 2; i++) {
-                    mapIdx[t][1][i] = (uint16_t)(data + 1 - (uint8_t*)map);
+                    mapIdx[t][1][i] = (uint16_t)((uint16_t *)data + 1 - map);
                     data += 2 + 2 * read_le_u16(data);
                 }
             }
@@ -1618,7 +2021,8 @@ static bool init_table(struct BaseEntry *be, const char *str, int type)
                 } else {
                     data += (uintptr_t)data & 0x01;
                     for (int i = 0; i < 4; i++) {
-                        mapIdx[t][i] = (uint16_t)(data + 1 - (uint8_t *)map);
+                        // 16-bit map: index in uint16_t units (upstream Fathom 0eb8c27)
+                        mapIdx[t][i] = (uint16_t)((uint16_t *)data + 1 - (uint16_t *)map);
                         data += 2 + 2 * read_le_u16(data);
                     }
                 }
@@ -1782,37 +2186,90 @@ int probe_table(const Pos *pos, int s, int *success, const int type)
     if (type == WDL && key == 0ULL)
         return 0;
     
-    int hashIdx = key >> (64 - TB_HASHBITS);
-    while (tbHash[hashIdx].key && tbHash[hashIdx].key != key)
-        hashIdx = (hashIdx + 1) & ((1 << TB_HASHBITS) - 1);
-    if (!tbHash[hashIdx].ptr) {
+    struct BaseEntry *be = find_in_hash(key);
+    if (!be) {
         *success = 0;
         return 0;
     }
-    
-    struct BaseEntry *be = tbHash[hashIdx].ptr;
+
     if ((type == DTM && !be->hasDtm) || (type == DTZ && !be->hasDtz)) {
         *success = 0;
         return 0;
     }
-    
-    // Use double-checked locking to reduce locking overhead
-    if (!atomic_load_explicit(&be->ready[type], std::memory_order_acquire)) {
-        LOCK(tbMutex);
-        if (!atomic_load_explicit(&be->ready[type], std::memory_order_relaxed)) {
-            char str[16];
-            prt_str(pos, str, be->key != key);
-            if (!init_table(be, str, type)) {
-                tbHash[hashIdx].ptr = NULL; // mark as deleted
+
+    /* A table that already failed to load stays failed; retrying it on every
+     * probe re-mmaps and re-parses a broken file over and over. */
+    if (atomic_load_explicit(&be->failed[type], std::memory_order_relaxed)) {
+        *success = 0;
+        return 0;
+    }
+
+    /*
+     * Take tbDataMutex shared for the whole time we dereference table data:
+     * eviction takes it exclusively, so it cannot unmap under our feet.
+     * Because a table can be evicted between the init below and acquiring the
+     * shared lock, this is a retry loop rather than a straight-line path.
+     */
+#ifndef TB_NO_THREADS
+    std::shared_lock<std::shared_mutex> dataGuard(tbDataMutex, std::defer_lock);
+#endif
+    for (int attempt = 0; ; attempt++) {
+        // Use double-checked locking to reduce locking overhead
+        if (!atomic_load_explicit(&be->ready[type], std::memory_order_acquire)) {
+            LOCK(tbMutex);
+            if (!atomic_load_explicit(&be->ready[type], std::memory_order_relaxed)
+                && !atomic_load_explicit(&be->failed[type], std::memory_order_relaxed)) {
+                char str[16];
+                prt_str(pos, str, be->key != key);
+                if (!init_table(be, str, type)) {
+                    /* Do NOT clear tbHash[].ptr here: these are open-addressed
+                     * slots, and punching a NULL into the middle of a probe
+                     * chain makes every key that collided past this slot
+                     * unreachable. Mark the entry itself instead. */
+                    atomic_store_explicit(&be->failed[type], true, std::memory_order_relaxed);
+                    UNLOCK(tbMutex);
+                    *success = 0;
+                    return 0;
+                }
+                /* Stamp before registering: a table left at tick 0 would sort
+                 * as the least recently used and could be evicted by the very
+                 * call that just mapped it. */
+                atomic_store_explicit(&be->lastUsed[type],
+                                      tbProbeTick.fetch_add(1, std::memory_order_relaxed) + 1,
+                                      std::memory_order_relaxed);
+                atomic_store_explicit(&be->ready[type], true, std::memory_order_release);
+
+                mappedVec.push_back(std::make_pair(be, type));
+                evict_tb_tables_if_needed();
+            }
+            bool alreadyFailed = atomic_load_explicit(&be->failed[type], std::memory_order_relaxed);
+            UNLOCK(tbMutex);
+            if (alreadyFailed) {
                 *success = 0;
-                UNLOCK(tbMutex);
                 return 0;
             }
-            atomic_store_explicit(&be->ready[type], true, std::memory_order_release);
         }
-        UNLOCK(tbMutex);
+
+#ifndef TB_NO_THREADS
+        dataGuard.lock();
+#endif
+        if (atomic_load_explicit(&be->ready[type], std::memory_order_acquire))
+            break;
+
+        /* Evicted between init and locking; drop the lock and retry once. */
+#ifndef TB_NO_THREADS
+        dataGuard.unlock();
+#endif
+        if (attempt >= 2) {
+            *success = 0;
+            return 0;
+        }
     }
-    
+
+    atomic_store_explicit(&be->lastUsed[type],
+                          tbProbeTick.fetch_add(1, std::memory_order_relaxed) + 1,
+                          std::memory_order_relaxed);
+
     bool bside, flip;
     if (!be->symmetric) {
         flip = key != be->key;

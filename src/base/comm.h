@@ -1,215 +1,246 @@
 /*
- This file is part of Banksia.
- 
- Copyright (c) 2019 Nguyen Hong Pham
- 
- Permission is hereby granted, free of charge, to any person obtaining a copy
- of this software and associated documentation files (the "Software"), to deal
- in the Software without restriction, including without limitation the rights
- to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- copies of the Software, and to permit persons to whom the Software is
- furnished to do so, subject to the following conditions:
- 
- The above copyright notice and this permission notice shall be included in all
- copies or substantial portions of the Software.
- 
- THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- SOFTWARE.
+ This file is part of Banksia, a chess and xiangqi tournament manager.
+
+ Copyright (c) 2019-2026 Nguyen Hong Pham (github@nguyenpham)
+
+ Banksia is free software: you can redistribute it and/or modify it under the
+ terms of the GNU General Public License as published by the Free Software
+ Foundation, either version 3 of the License, or (at your option) any later
+ version.
+
+ Banksia is distributed in the hope that it will be useful, but WITHOUT ANY
+ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+ A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License along with
+ this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+/*
+ The shared vocabulary of the chess and xiangqi families: the process-wide
+ settings, the names of things, and the conversions between those names and
+ the enums in types.h.
 
-#ifndef comm_h
-#define comm_h
+ The headers included below each stand alone; comm.h includes them for
+ convenience, and new code should include the specific header it needs.
 
+     strutil.h    text, and time formatted as text
+     fileutil.h   files, folders, processes, machine facts
+     jsonable.h   Obj, Jsonable, JsonSavable, JsonParsing
+     tickable.h   the periodic-housekeeping mixin
+
+ Everything here is pure std C++. Nothing under banksia/ may use Qt -- this
+ core is shared with the graphical applications, but it is built here with no
+ Qt on the include path at all, and that is what enforces it.
+ */
+
+#ifndef BANKSIA_BASE_COMM_H
+#define BANKSIA_BASE_COMM_H
+
+#include <cassert>
 #include <string>
 #include <vector>
-#include <iostream>
-#include <sstream>
-#include <algorithm>
-#include <mutex>
-#include <ctime>
 
-#include <assert.h>
+#include "types.h"
 
-#include "../3rdparty/json/json.h"
+#include "strutil.h"
+#include "fileutil.h"
+#include "jsonable.h"
+#include "tickable.h"
 
 namespace banksia {
-    
+
     extern const char* BANKSIA_VERSION;
-    
-#ifdef _WIN32
-    const std::string folderSlash = "\\";
-#else
-    const std::string folderSlash = "/";
-#endif
 
-
-#define i16 int16_t
-#define u16 uint16_t
-#define i32 int32_t
-#define u32 uint32_t
-#define u8  uint8_t
-#define u64 uint64_t
-#define i64 int64_t
-    
-    class Obj {
-    public:
-        virtual ~Obj() {}
-        virtual const char* className() const { return "Obj"; }
-        
-        virtual bool isValid() const { return false; }
-        virtual std::string toString() const { return ""; }
-        virtual void printOut(const char* msg = nullptr) const;
-    };
-    
-    enum class JsonMerge {
-        overwrite, fillmissing, none
-    };
-    class Jsonable : public Obj {
-    public:
-        virtual ~Jsonable() {}
-        virtual bool load(const Json::Value& obj) = 0;
-        virtual Json::Value saveToJson() const = 0;
-        static void printOut(const Json::Value&, std::string prefix = "");
-        static void merge(Json::Value& main, const Json::Value& from, JsonMerge);
-    };
-    
-    class JsonSavable {
-    public:
-        virtual ~JsonSavable() {}
-        virtual bool loadFromJsonFile(const std::string& jsonPath, bool verbose = true);
-        virtual bool saveToJsonFile();
-        
-        virtual std::string getJsonPath() const;
-        virtual void setJsonPath(const std::string&);
-        
-        static bool loadFromJsonFile(const std::string& jsonPath, Json::Value& jsonData, bool verbose = true);
-        static bool saveToJsonFile(const std::string& jsonPath, Json::Value& jsonData);
-        static bool loadFromJsonString(const std::string& string, Json::Value& jsonData, bool verbose);
-    protected:
-        virtual bool saveToJsonFile(Json::Value& jsonData);
-        virtual bool parseJsonAfterLoading(Json::Value&) { return false; }
-        virtual Json::Value createJsonForSaving() { return Json::Value(); }
-        
-        virtual bool _loadFromJsonFile(const std::string& jsonPath, Json::Value& jsonData, bool verbose);
-        std::string jsonPath;
-    };
-    
-    class Tickable {
-    public:
-        virtual ~Tickable() {}
-        virtual void tick() {
-            if (tickMutex.try_lock()) {
-                tickWork();
-                tickMutex.unlock();
-            }
-        }
-        virtual void tickWork() = 0;
-        
-    private:
-        std::mutex tickMutex;
-    };
-    
-    const int B = 0;
-    const int W = 1;
-    
-    enum class Side {
-        black = 0, white = 1, none = 2
-    };
-    
-    enum class PieceType {
-        empty, king, queen, rook, bishop, knight, pawn
-    };
-    
-    enum class ResultType {
-        noresult, win, draw, loss
-    };
-    
-    enum class ReasonType {
-        noreason,
-        mate,
-        stalemate,
-        repetition,
-        resign,
-        fiftymoves,
-        insufficientmaterial,
-        illegalmove,
-        timeout,
-        adjudication,
-        crash
-    };
-    
-    enum class MoveNotation {
-        san, coordinate
-    };
-    
-//    enum Squares {
-//        A8, B8, C8, D8, E8, F8, G8, H8,
-//        A7, B7, C7, D7, E7, F7, G7, H7,
-//        A6, B6, C6, D6, E6, F6, G6, H6,
-//        A5, B5, C5, D5, E5, F5, G5, H5,
-//        A4, B4, C4, D4, E4, F4, G4, H4,
-//        A3, B3, C3, D3, E3, F3, G3, H3,
-//        A2, B2, C2, D2, E2, F2, G2, H2,
-//        A1, B1, C1, D1, E1, F1, G1, H1,
-//        NoSquare
-//    };
-
-    // Some useful / library functions
-    extern bool banksiaVerbose;
-    extern bool profileMode;
-    extern const char* pieceTypeName;
-    extern const char* reasonStrings[12];
-    
     std::string getVersion();
     std::string getAppName();
-    
-    void printText(const std::string& str);
-    std::tm localtime_xp(std::time_t timer);
-    std::string formatPeriod(int seconds);
-    
-    std::vector<std::string> readTextFileToArray(const std::string& path);
-    
-    std::string posToCoordinateString(int pos);
-    int coordinateStringToPos(const char* str);
-    
-    void toLower(std::string& str);
-    void toLower(char* str);
-    std::string& trim(std::string& s);
-    std::string replaceString(std::string subject, const std::string& search, const std::string& replace);
-    
-    std::string getFileName(const std::string& path);
-    std::string getFolder(const std::string& path);
-    std::string currentWorkingFolder();
-    std::string getFullPath(const char* path);
-    std::vector<std::string> listdir(std::string dirname);
-    i64 getFileSize(const std::string& path);
-    bool isExecutable(const std::string& path);
-    bool isRunning(int pid);
-    int getNumberOfCores();
-    size_t getMemorySize();
-    
-    std::vector<std::string> splitString(const std::string& string, const std::string& regexString);
-    std::vector<std::string> splitString(const std::string &s, char delim);
-    
-    std::string resultType2String(ResultType type);
+
+    /// The system (or the user's session) is shutting down, logging off or the app was asked to quit by a
+    /// console signal (after a Windows Update restart: the restart killed the engines first, and
+    /// banksia-xq scored the 12 running games 1-0 "crash"; on -recover they were not replayed).
+    /// While it is true, Game does not end a game because an engine stopped or ran out of time: the game stays
+    /// unfinished ("playing" in the tournament file), so a resumed tournament plays it again.
+    /// The flag is set by the host (console: SetConsoleCtrlHandler / SIGTERM, SIGHUP, SIGINT; GUI: the session
+    /// manager's commitDataRequest); on Windows GetSystemMetrics(SM_SHUTTINGDOWN) is checked as well.
+    void setSystemShuttingDown();
+    bool isSystemShuttingDown();
+
+    /// `inline` so there is one object for the whole program. Without it, a
+    /// namespace-scope const std::string in a header gives every translation
+    /// unit including it a private copy, each with its own static initialiser
+    /// to run before main(). It stays a std::string rather than becoming a
+    /// const char* because callers concatenate it onto string literals.
+#ifdef _WIN32
+    inline const std::string folderSlash = "\\";
+#else
+    inline const std::string folderSlash = "/";
+#endif
+
+    // ------------------------------------------------------------------------
+    //  Process-wide settings
+    //
+    //  Globals because they are read from everywhere and set once, at startup,
+    //  from the command line or the settings file.
+    // ------------------------------------------------------------------------
+
+    /// The family this binary was built for; see types.h.
+    extern ChessVariant chessVariant;
+
+    /// True in the console tournament managers, false in the GUI. Guards work
+    /// that only a user interface consumes.
+    extern bool consoleMode;
+
+    extern bool banksiaVerbose;
+    extern bool profileMode;
+
+
+    /// Whether anything will read EngineScore::pvhist.
+    ///
+    /// Producing it is the most expensive thing UciEngine::parseInfo() does,
+    /// and it does it for every `info` line an engine sends: clone the board
+    /// (which carries its move history), recompute the Zobrist key, build a
+    /// FEN, then replay the whole principal variation with full legal-move
+    /// generation per move. With twelve engines resident that is the bulk of
+    /// the manager's CPU.
+    ///
+    /// A console tournament never consumes the result: the PGN comment it
+    /// writes carries score, depth, time and node count, and never a PV.
+    bool pvHistoryWanted();
+
+    // ------------------------------------------------------------------------
+    //  Move notation
+    // ------------------------------------------------------------------------
+
+    /// How pieces and squares are spelled. Xiangqi has two conventions in
+    /// common use -- UCCI's Latin letters and the Betza/wiki set that writes
+    /// Horse and Elephant -- and boards may number ranks from 0 or from 1.
+    class MoveFormat
+    {
+    public:
+        MoveFormat(FENCharactorSet charSet = FENCharactorSet::standard, bool rankFrom1 = false)
+            : charSet(charSet), rankFrom1(rankFrom1)
+        {
+        }
+
+        void setup(XqCharSetStd std, const MoveFormat* customMF)
+        {
+            switch (std) {
+                case XqCharSetStd::ucci:
+                    charSet = FENCharactorSet::standard;
+                    rankFrom1 = false;
+                    break;
+                case XqCharSetStd::wiki:
+                    charSet = FENCharactorSet::set2;
+                    rankFrom1 = false;
+                    break;
+                default:
+                    if (customMF) {
+                        charSet = customMF->charSet;
+                        rankFrom1 = customMF->rankFrom1;
+                    }
+                    break;
+            }
+        }
+
+        XqCharSetStd getStd() const
+        {
+            if (rankFrom1) {
+                return XqCharSetStd::custom;
+            }
+            return charSet == FENCharactorSet::standard ? XqCharSetStd::ucci : XqCharSetStd::wiki;
+        }
+
+        FENCharactorSet charSet;
+        bool rankFrom1;
+
+        char xqTra_advance = '+';
+        char xqTra_backward = '-';
+        char xqTra_sideway = '=';
+        char xqTra_jieqi_promote = '*';
+    };
+
+    extern MoveFormat moveFormat;
+    extern MoveFormat moveFormat_ucci;
+    extern MoveFormat moveFormat_wiki;
+
+    // ------------------------------------------------------------------------
+    //  Identifiers
+    // ------------------------------------------------------------------------
+
+    /// Monotonic, process-wide identifiers. Game::idNumber is a map key in
+    /// GameCallback and MatchRecord::pairId groups the game pairs of the
+    /// pentanomial statistics, so two live ones must never collide.
+    ///
+    /// noteUniqueIdInUse() keeps the counter above ids read back from a saved
+    /// tournament, so a resumed run cannot reissue one that is already live.
+    int nextUniqueId();
+    void noteUniqueIdInUse(int id);
+
+    // ------------------------------------------------------------------------
+    //  Board vocabulary
+    // ------------------------------------------------------------------------
+
+    /// Chess squares, in the a1 = 0 ... h8 = 63 order python-chess uses.
+    int chessCoordinateStringToPos(const std::string& str);
+    std::string chessPosToCoordinateString(int pos);
+    char chessPieceType2Char(int pieceType);
+    int chessCharactorToPieceType(char ch);
+
+    std::string xqPosToCoordinateString(int pos, const MoveFormat& mf);
+    char xqPieceType2Char(int pieceType, const MoveFormat& mf);
+    char xqPieceType2Char(int pieceType);
+
+    /// Accepts either xiangqi character set: the wiki set's 'e' (elephant) and
+    /// 'h' (horse) are folded onto the standard 'b' and 'n'. Returns EMPTY for
+    /// anything that is not a piece letter.
+    int xqCharactorToPieceType(char ch);
+
+    bool isVariantValid(ChessVariant variant);
+    bool isChessFamily(ChessVariant variant);
+    bool isXqFamily(ChessVariant variant);
+
+    /// The starting position of a variant, and the bare-kings position used
+    /// when the board is cleared. All three return an empty string or 0, not
+    /// garbage, for a variant index this binary has no entry for.
+    std::string getOriginFen(ChessVariant variant);
+    std::string getEmptyFen(ChessVariant variant);
+    uint64_t getOriginHashKey(ChessVariant variant);
+
+    // ------------------------------------------------------------------------
+    //  Names of things
+    // ------------------------------------------------------------------------
+
+    extern const char* reasonStrings[];
+
+    std::string resultType2String(ResultType type, bool shortFrom = false);
     ResultType string2ResultType(const std::string& s);
+
     std::string reasonType2String(ReasonType type);
     ReasonType string2ReasonType(const std::string& s);
-    
+
     std::string side2String(Side side, bool shortFrom = true);
     Side string2Side(std::string s);
-    
+
+    std::string chessVariant2String(ChessVariant variant);
+    std::string chessVariant2PartlyTitle(ChessVariant variant);
+    ChessVariant string2ChessVariant(std::string s);
+
+
+    /// An engine score as text. `pawnUnit` divides by 100 and always shows a
+    /// sign, which is how scores are written in PGN comments.
+    std::string score2String(int centiscore, bool pawnUnit, int precision = 2);
+    std::string score2String(double score, bool pawnUnit, int precision = 2);
+
+    // ------------------------------------------------------------------------
+    //  Console output
+    // ------------------------------------------------------------------------
+
+    /// One line to stdout, serialised against other threads doing the same.
+    void printText(const std::string& str);
+
+    /// Ends a console run from a worker thread (a finished tournament, `-u`)
+    [[noreturn]] void exitConsole(int code);
+
 } // namespace banksia
 
-#endif /* Board_hpp */
-
-
-
-
-
+#endif /* BANKSIA_BASE_COMM_H */

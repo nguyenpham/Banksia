@@ -1,0 +1,63 @@
+{
+    "base" :
+    {
+        "guide" : "An SPRT stops as soon as the result is decided. It compares exactly two players and needs paired games, so 'games per pair' is 2 with the colours swapped -- the pentanomial statistic scores game PAIRS, and an opening's bias then appears in both halves and cancels inside the observation.",
+        "type" : "roundrobin",
+        "concurrency" : 4,
+        "games per pair" : 2,
+        "swap pair sides" : true,
+        "event" : "SPRT: does the patch gain Elo?"
+    },
+    "engine configurations" :
+    {
+        "path" : "engines.json"
+    },
+    "players" :
+    [
+        "stockfish",
+        "stockfish-1thread"
+    ],
+    "time control" :
+    {
+        "mode" : "standard",
+        "time" : 10,
+        "increment" : 0.1,
+        "moves" : 0
+    },
+    "sprt" :
+    {
+        "guide" : "elo0 is the null hypothesis, elo1 the alternative; alpha and beta are the error rates. [0, 5] with 0.05/0.05 is the usual 'is this patch any gain at all' test.",
+        "mode" : true,
+        "elo0" : 0,
+        "elo1" : 5,
+        "alpha" : 0.05,
+        "beta" : 0.05
+    },
+    "openings" :
+    {
+        "base" :
+        {
+            "guide" : "one2games gives both games of a pair the same opening, which is what makes the pairing worth anything.",
+            "select type" : "allnew",
+            "pair select type" : "one2games",
+            "seed" : -1
+        },
+        "books" :
+        [
+            {
+                "mode" : false,
+                "path" : "",
+                "type" : "epd"
+            }
+        ]
+    },
+    "logs" :
+    {
+        "pgn" :
+        {
+            "mode" : true,
+            "one file" : true,
+            "path" : "sprt-games.pgn"
+        }
+    }
+}

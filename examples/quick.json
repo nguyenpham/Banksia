@@ -1,0 +1,34 @@
+{
+    "base" :
+    {
+        "type" : "roundrobin",
+        "concurrency" : 4,
+        "games per pair" : 2,
+        "swap pair sides" : true
+    },
+    "engine configurations" :
+    {
+        "path" : "engines.json"
+    },
+    "players" :
+    [
+        "stockfish",
+        "crafty"
+    ],
+    "time control" :
+    {
+        "mode" : "standard",
+        "time" : 10,
+        "increment" : 0.1,
+        "moves" : 0
+    },
+    "logs" :
+    {
+        "pgn" :
+        {
+            "mode" : true,
+            "one file" : true,
+            "path" : "games.pgn"
+        }
+    }
+}
