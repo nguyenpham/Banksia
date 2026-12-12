@@ -130,9 +130,7 @@ namespace banksia {
 
                                 /// Only a cannon guard is subverted: a rook guard behind
                                 /// the attacker recaptures along the line the attacker has
-                                /// just left, a real root (2026-12-12: nhatminh docs/60
-                                /// section 7.2, game 2760 of the asia-pikarule match; the
-                                /// 108-diagram suite needs the cannon case only).
+                                /// just left, a real root.
                                 auto guarder = board._getPiece(reCapMove.from).type;
                                 if (guarder == static_cast<int>(PieceTypeXq::cannon)) {
                                     int r1 = move.from / 9, r0 = reCapMove.from / 9;
