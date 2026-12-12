@@ -2050,8 +2050,26 @@ bool TourMng::loadMatchRecords(const Json::Value& d, bool autoYesReply)
         return false;
     }
 
-    /// Check and update participant list
-    participantList = getRealParticipantList(recordList);
+    /// Check and update participant list. Keep the order of the file's "players"
+    /// (loaded above by TourMngData::loadJson): the SPRT scores the first one.
+    /// The list built from the records starts with the Black player of the first
+    /// game, so a resumed SPRT scored the other engine and flipped its verdict.
+    {
+        auto realList = getRealParticipantList(recordList);
+        std::vector<std::string> ordered;
+        for (auto&& name : participantList) {
+            if (std::find(realList.begin(), realList.end(), name) != realList.end()
+                && std::find(ordered.begin(), ordered.end(), name) == ordered.end()) {
+                ordered.push_back(name);
+            }
+        }
+        for (auto&& name : realList) {
+            if (std::find(ordered.begin(), ordered.end(), name) == ordered.end()) {
+                ordered.push_back(name);
+            }
+        }
+        participantList = ordered;
+    }
 
     if (!consoleMode) {
         {
@@ -2687,6 +2705,18 @@ void TourMng::createOpenings_()
             continue;
         }
 
+        /// one2games: the two games of an opening are the couple (pairOrder 2k,
+        /// 2k+1), which is also how the SPRT pairs them (collectPentanomialCounts).
+        /// An odd pairOrder here is a game whose couple-mate already finished
+        /// before a resume and released its opening: it plays this opening alone.
+        /// Before, it took the next waiting game as its mate, so a run resumed
+        /// after an odd number of games played every later opening across two
+        /// SPRT couples: the SPRT then paired games of different openings.
+        const bool coupleByOrder = bookMng.bookPairSelectType == BookPairSelectType::one2games && r->pairOrder >= 0;
+        if (coupleByOrder && (r->pairOrder & 1)) {
+            continue;
+        }
+
         /// Only this pair's records, in list order: scanning the rest of the list
         /// for each game was n^2 at the start of a pair-opening tournament.
         for (auto j : needOpeningByPair[r->pairId]) {
@@ -2695,6 +2725,9 @@ void TourMng::createOpenings_()
             }
             auto r2 = matchRecordList.at(j);
             if (r2->needOpening) {
+                if (coupleByOrder && r2->pairOrder != r->pairOrder + 1) {
+                    continue;
+                }
                 if (bookMng.bookPairSelectType == BookPairSelectType::one2games
                     && r->playernames[0] == r2->playernames[0]) {
                     continue;
