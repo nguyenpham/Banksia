@@ -42,7 +42,7 @@ namespace banksia {
 #ifdef APP_VERSION
     const char* BANKSIA_VERSION = APP_VERSION;
 #else
-    const char* BANKSIA_VERSION = "4.0";
+    const char* BANKSIA_VERSION = "4.0.1";
 #endif
 
     std::string getVersion()

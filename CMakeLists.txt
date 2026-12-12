@@ -27,7 +27,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 project(Banksia
-    VERSION 4.0.0
+    VERSION 4.0.1
     DESCRIPTION "Chess and xiangqi tournament manager for engines"
     LANGUAGES C CXX)
 

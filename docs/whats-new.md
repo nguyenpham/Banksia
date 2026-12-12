@@ -7,6 +7,26 @@ Version 4.0 is a rebuild rather than an update. It is about 50,000 lines of its
 own code. Most of what version 3 did, version 4 still does
 — often under the same JSON keys — but very little of the code is shared.
 
+## Version 4.0.1
+
+A bug-fix release.
+
+- **Asian rules: a rook guarding from behind the attacker is a real protector.**
+  When a rook or cannon attacks a piece and a rook of the other side stands
+  behind the attacker on the same line, that rook recaptures along the line the
+  attacker has just left. It was treated as a false protector, like a cannon
+  that loses its screen, so a chase of a protected piece could be judged a
+  perpetual chase. Only a cannon behind the attacker is a false protector now.
+- **A resumed SPRT scored the wrong engine.** The players' list of a resumed
+  tournament was rebuilt from the game records, which start with the Black
+  player of the first game, so the SPRT could score the other engine and flip
+  its verdict. The order of the `players` list is kept now.
+- **A resumed SPRT paired games of different openings.** With `one2games`,
+  after a resume following an odd number of finished games every later
+  opening was played across two SPRT pairs. A game whose partner finished
+  before the resume now plays its opening alone, and later openings pair as
+  before.
+
 ## At a glance
 
 | | version 3.0 | version 4.0 |
