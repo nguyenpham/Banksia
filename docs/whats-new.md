@@ -7,6 +7,19 @@ Version 4.0 is a rebuild rather than an update. It is about 50,000 lines of its
 own code. Most of what version 3 did, version 4 still does
 — often under the same JSON keys — but very little of the code is shared.
 
+## Version 4.0.2
+
+A bug-fix release.
+
+- **Asian rules: the verdict no longer depends on how the board is turned.**
+  When two pieces attack the same piece, the judge decided whether the
+  attack was protected from the record of whichever attacker it found first,
+  and that order followed the order of the pieces in the position. So the
+  same perpetual chase could be a loss when played by one colour and a draw
+  when the board was mirrored or the colours were swapped. Each attack now
+  keeps the protection of its own attacker. Every perpetual chase is judged
+  the same way in all four orientations of the board.
+
 ## Version 4.0.1
 
 A bug-fix release.
