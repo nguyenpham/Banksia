@@ -162,21 +162,34 @@ namespace banksia {
     }
 
     /*
- * Keep common victims between two lists only
+ * Keep common victims between two lists only.
+ * A kept record takes the protection flag of the other list's record with the same attacker
+ * (else of its first record with the same victim). Taking it from the first same-victim record
+ * whatever its attacker made the verdict depend on the order of the men, so it changed when
+ * the board was mirrored or the colours swapped.
  */
     void XqChaseList::sameVictims(const XqChaseList& otherXqChaseList)
     {
         std::vector<XqChaseRecord> tmpList;
 
         for (auto&& record : list) {
-            for (auto oRecord : otherXqChaseList.list) {
+            const XqChaseRecord* match = nullptr;
+            for (auto&& oRecord : otherXqChaseList.list) {
                 if (record.victim.idx == oRecord.victim.idx) {
-                    if (oRecord.beProtected) {
-                        record.beProtected = true;
+                    if (!match) {
+                        match = &oRecord;
                     }
-                    tmpList.push_back(record);
-                    break;
+                    if (oRecord.attacker.idx == record.attacker.idx) {
+                        match = &oRecord;
+                        break;
+                    }
                 }
+            }
+            if (match) {
+                if (match->beProtected) {
+                    record.beProtected = true;
+                }
+                tmpList.push_back(record);
             }
         }
         list.clear();
