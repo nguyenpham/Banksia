@@ -7,6 +7,14 @@ Version 4.0 is a rebuild rather than an update. It is about 50,000 lines of its
 own code. Most of what version 3 did, version 4 still does
 — often under the same JSON keys — but very little of the code is shared.
 
+## Next version (not released yet)
+
+- **FEN move numbers.** The full-move number written into FENs and EPD
+  (`fmvn`) was one too low after Black's move (`… w - - 0 1` after 1.e4 e5),
+  and from a starting FEN of a later move it did not move on until the number
+  of plies caught up. It is now the starting FEN's number plus one for every
+  move of Black since.
+
 ## Version 4.0.2
 
 A bug-fix release.

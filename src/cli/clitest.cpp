@@ -640,6 +640,32 @@ namespace banksia {
 
         void testBoardFixes()
         {
+            {
+                /// the FEN's full-move number: one more after each move of Black, from
+                /// the starting FEN's own number
+                auto fenAfter = [](ChessVariant v, const std::string& start, const std::string& moves) {
+                    std::unique_ptr<BoardCore> b(Game::createBoard(v));
+                    b->newGame(start);
+                    PgnRecord r;
+                    r.moveString = moves;
+                    b->fromMoveList(r, Notation::san);
+                    auto fen = b->getFen(false, false);
+                    auto epd = b->getEPDMap(false, b->getLastHist(), false);
+                    return fen.substr(fen.rfind(' ') + 1) + "/" + epd["fmvn"];
+                };
+#ifdef _CHESS_
+                auto start = getOriginFen(ChessVariant::standard);
+                check(fenAfter(ChessVariant::standard, start, "1. e4") == "1/1", "full move after 1.e4 is 1");
+                check(fenAfter(ChessVariant::standard, start, "1. e4 e5") == "2/2", "full move after 1.e4 e5 is 2");
+                check(fenAfter(ChessVariant::standard, "4k3/8/8/8/8/8/4P3/4K3 b - - 0 24", "24... Kd7 25. Kd2")
+                              == "25/25",
+                      "from a FEN of move 24 with Black to move, two plies later it is move 25");
+#endif
+#ifdef _XIANGQI_
+                auto start = getOriginFen(ChessVariant::xq);
+                check(fenAfter(ChessVariant::xq, start, "1. Che2 Ng7") == "2/2", "xiangqi: full move after 1.Che2 Ng7 is 2");
+#endif
+            }
 #ifdef _CHESS_
             {
                 /// a promotion tried and taken back keeps the pawn's index

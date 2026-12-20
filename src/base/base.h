@@ -484,6 +484,9 @@ namespace banksia {
         void setQuietCnt(int k) { quietCnt = k; }
 
         int getFullMoveCnt() const { return fen_fullMoveCnt; }
+        /// the full-move number of the position shown: the starting FEN's, plus one for each move of
+        /// Black played since
+        int currentFullMoveCnt() const;
         void setFullMoveCnt(int k) { fen_fullMoveCnt = k; }
 
         virtual bool sameContent(BoardCore*) const;

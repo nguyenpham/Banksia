@@ -124,6 +124,14 @@ std::string BoardCore::getStartingFen(const MoveFormat&) const
     return startFen;
 }
 
+int BoardCore::currentFullMoveCnt() const
+{
+    auto n = static_cast<int>(histList.size());
+    /// who moved first: the side to move now after an even number of plies, the other after an odd
+    auto startBlack = (n % 2 == 0) == (side == Side::black) ? 1 : 0;
+    return std::max(1, fen_fullMoveCnt) + (n + startBlack) / 2;
+}
+
 std::string BoardCore::getFen(bool enpassantLegal, bool horizontalFlip) const
 {
     return getFen(enpassantLegal, horizontalFlip, moveFormat);
@@ -155,7 +163,7 @@ std::map<std::string, std::string> BoardCore::getEPDMap(bool enpassantLegal, con
 
 std::string BoardCore::getFen(bool enpassantLegal, bool horizontalFlip, const MoveFormat& mf) const
 {
-    auto k = std::max<int>(fen_fullMoveCnt, (histList.size() + 1) / 2);
+    auto k = currentFullMoveCnt();
     return getFen(enpassantLegal, quietCnt, k, horizontalFlip, mf);
 }
 
@@ -172,7 +180,7 @@ std::string BoardCore::getEPD(bool enpassantLegal, bool withRecords, const Hist&
     auto str = getFen(enpassantLegal, -1, -1, horizontalFlip, mf);
 
     if (withRecords) {
-        auto k = std::max<int>(fen_fullMoveCnt, (histList.size() + 1) / 2);
+        auto k = currentFullMoveCnt();
 
         // hmvc halfmove clock, fmvn fullmove number
         str += " hmvc " + std::to_string(quietCnt) + "; fmvn " + std::to_string(k) + ";";
@@ -197,7 +205,7 @@ std::map<std::string, std::string> BoardCore::getEPDMap(bool enpassantLegal, con
 
     theMap["epd"] = getFen(enpassantLegal, -1, -1, horizontalFlip, mf);
 
-    auto k = std::max<int>(fen_fullMoveCnt, (histList.size() + 1) / 2);
+    auto k = currentFullMoveCnt();
 
     // hmvc halfmove clock, fmvn fullmove number
     theMap["hmvc"] = std::to_string(quietCnt);
