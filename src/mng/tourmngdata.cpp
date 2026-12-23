@@ -16,6 +16,8 @@
  this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
+#include <utility>
 #include <iostream>
 #include "base/rng.h"
 #include "tourmngdata.h"
@@ -443,48 +445,51 @@ int TourMngData::createMatchList(std::vector<MatchRecord*>& matchRecordList, boo
     auto err = false;
     switch (type) {
         case TourType::roundrobin: {
-            auto timerId0 = -1;
-            for (size_t i = 0; i < pList.size() - 1 && !err; i++) {
-                matchCount += (pList.size() - i - 1) * gameperpair;
-                if (!createMatches) {
-                    continue;
+            /// Round by round, Berger tables, by the circle method: with m players (one more, a bye, when the count is odd) there are
+            /// m - 1 rounds of m / 2 pairings, each player once per round. Rounds are taken in the order
+            /// of the FIDE Berger tables (step m / 2), the fixed player changing colour every round and
+            /// the others keeping the left place's colour: nobody has the same colour more than twice in
+            /// a row and Whites - Blacks is 0 or 1 for everyone (checked for 2-14 players). The games of
+            /// a pairing (games per pair) stay together in its round, colours swapped as before
+            /// (swapPairSides); shuffle "carousel" plays the first game of every pairing round by round,
+            /// then the second ones (a double round robin), below.
+            const auto n = static_cast<int>(pList.size());
+            matchCount += n * (n - 1) / 2 * gameperpair;
+            if (!createMatches) {
+                break;
+            }
+
+            /// the timer of a player: the lower list place gets timer 0 and the other 1 for armageddon, as before
+            auto timerOf = [&](int idx, bool lowerPlace) {
+                if (tourTimeControllerRecord.tcType == TcType::normal) {
+                    return -1;
                 }
-
-                auto name0 = pList.at(i);
-
-                if (tourTimeControllerRecord.tcType != TcType::normal) {
-                    if (tourTimeControllerRecord.tcType == TcType::multitimers) {
-                        timerId0 = 0;
-                        auto it = tourOddTimerPlayerMap.find(name0);
-                        if (it != tourOddTimerPlayerMap.end()) {
-                            timerId0 = it->second;
-                        }
-                    } else {
-                        timerId0 = 0;
-                    }
+                if (tourTimeControllerRecord.tcType == TcType::multitimers) {
+                    auto it = tourOddTimerPlayerMap.find(pList.at(idx));
+                    return it != tourOddTimerPlayerMap.end() ? it->second : 0;
                 }
+                return lowerPlace ? 0 : 1;
+            };
 
-
-                for (size_t j = i + 1; j < pList.size(); j++) {
-                    auto name1 = pList.at(j);
-
-                    auto timerId1 = -1;
-                    if (tourTimeControllerRecord.tcType != TcType::normal) {
-                        if (tourTimeControllerRecord.tcType == TcType::multitimers) {
-                            timerId1 = 0;
-                            auto it = tourOddTimerPlayerMap.find(name1);
-                            if (it != tourOddTimerPlayerMap.end()) {
-                                timerId1 = it->second;
-                            }
-                        } else {
-                            timerId1 = 1;
-                        }
+            const int m = n + (n & 1); /// with a bye
+            const int last = m - 1;     /// the fixed place; also the number of rounds
+            for (int k = 0; k < last; k++) {
+                const int r = (k * (m / 2)) % last;
+                for (int i = 0; i < m / 2; i++) {
+                    const int a = (r + i) % last;
+                    const int b = i == 0 ? last : (r - i + last) % last;
+                    int white = a, black = b;
+                    if (i == 0 && (k & 1)) {
+                        std::swap(white, black);
                     }
-
-                    /// random swap to avoid name0 player plays all white side
-                    MatchRecord record(name0, name1, rand() & 1, timerId0,
-                                       timerId1);
-                    record.round = 1;
+                    if (white >= n || black >= n) {
+                        continue; /// the bye
+                    }
+                    const int lower = std::min(white, black), upper = std::max(white, black);
+                    /// MatchRecord(name0, name1, swap): swap gives name0 Black
+                    MatchRecord record(pList.at(lower), pList.at(upper), lower == black, timerOf(lower, true),
+                                       timerOf(upper, false));
+                    record.round = k + 1;
                     addMatchRecord(matchRecordList, record);
                 }
             }
@@ -611,6 +616,19 @@ int TourMngData::createMatchList(std::vector<MatchRecord*>& matchRecordList, boo
                     }
                 }
             }
+            /// a round robin played as cycles: the second cycle's rounds follow the first's
+            /// (round = cycle * rounds + Berger round), so the PGN's Round tags go up
+            if (type == TourType::roundrobin) {
+                const int n = static_cast<int>(pList.size());
+                const int rounds = n + (n & 1) - 1;
+                for (auto&& r : matchRecordList) {
+                    r->round += std::max(0, r->pairOrder) * rounds;
+                }
+            }
+        }
+        /// the list order is the playing order: gameIdx follows it
+        for (size_t i = 0; i < matchRecordList.size(); ++i) {
+            matchRecordList[i]->gameIdx = static_cast<int>(i);
         }
     }
 

@@ -103,6 +103,9 @@ namespace banksia {
                   << "  -v on|off        Verbose: show or hide individual matches (default on).\n"
                   << "  -configpath PATH Folder holding the configuration files.\n"
                   << "  -r               Recover from the previous interrupted session.\n"
+                  << "  -priority VALUE  Engines' process priority: normal, belownormal or idle\n"
+                  << "                   (default: the same as " << appName << "'s own). Fixed-node or\n"
+                  << "                   fixed-depth matches play the same at any priority.\n"
 #if (defined(_WIN32) || defined(_WIN64))
                   << "  -profile         Profile engines (cpu, mem, threads).\n"
 #endif

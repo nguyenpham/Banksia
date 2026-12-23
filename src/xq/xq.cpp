@@ -1798,6 +1798,12 @@ bool XqBoard::_quickCheckMake(int from, int dest, int promotion, bool createSanS
         return false;
     }
 
+    /// Jieqi: a covered man's move says what the man turned out to be. Without it there is no position
+    /// after the move: _make() asserted, and in Release the man became one of no type, a broken board
+    if (variant == ChessVariant::jieqi && piece.type == COVERXQ && promotion == EMPTY) {
+        return false;
+    }
+
     auto checkMore = true;
 
     switch (static_cast<PieceTypeXq>(piece.type)) {

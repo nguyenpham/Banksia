@@ -25,12 +25,44 @@
 
 #include <thread>
 
+#if defined(_WIN32) || defined(_WIN64)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/resource.h>
+#endif
+
 #include <cstdio>
 #include "engine.h"
 #include "game/game.h"
 
 
 using namespace banksia;
+
+int Engine::defaultProcessPriority = -1;
+
+bool Engine::setProcessPriority(TinyProcessLib::Process::id_type pid, int level)
+{
+    if (!pid || level < 0) {
+        return true; /// -1: the parent's priority (a new process inherits it)
+    }
+#if defined(_WIN32) || defined(_WIN64)
+    auto h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (!h) {
+        return false;
+    }
+    auto ok = SetPriorityClass(h, level == 0 ? NORMAL_PRIORITY_CLASS : level == 1 ? BELOW_NORMAL_PRIORITY_CLASS : IDLE_PRIORITY_CLASS) != 0;
+    CloseHandle(h);
+    return ok;
+#else
+    return setpriority(PRIO_PROCESS, static_cast<id_t>(pid), level == 0 ? 0 : level == 1 ? 10 : 19) == 0;
+#endif
+}
 
 namespace {
     /// How an engine process ended. On Windows a program that cannot run ends with an
@@ -406,6 +438,8 @@ bool Engine::kickStart(const std::string& cmd, const std::string& folder,
             {
                 std::lock_guard<std::mutex> lock(writeMutex);
                 processId = engineProcess.get_id();
+                /// the engine's own threads inherit it
+                setProcessPriority(processId, processPriority >= 0 ? processPriority : defaultProcessPriority);
                 process = &engineProcess;
             }
 

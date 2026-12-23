@@ -318,6 +318,12 @@ namespace fegtb {
         static int getOpenFileCount();
 
         int getScore(i64 idx, banksia::Side side, bool useLock = true);
+        /// the stored value: EGTB_SCORE_DRAW_120 (xiangqi) as it is, not read as a draw
+        int getScoreRaw(i64 idx, banksia::Side side, bool useLock = true);
+#ifdef _FELICITY_XQ_
+        /// getScore() gives EGTB_SCORE_DRAW_120 as stored instead of EGTB_SCORE_DRAW
+        static bool keepDraw120;
+#endif
         int getScore(const EgtbBoard& board, banksia::Side side, bool useLock = true);
 
         bool preload(const std::string& _path, EgtbMemMode memMode, EgtbLoadMode loadMode);

@@ -1242,7 +1242,22 @@ int EgtbFile::getScoreNoLock(i64 idx, Side side)
     return cellToScoreAt(cell, idx, side);
 }
 
+#ifdef _FELICITY_XQ_
+bool EgtbFile::keepDraw120 = false;
+#endif
+
 int EgtbFile::getScore(i64 idx, Side side, bool useLock)
+{
+    auto score = getScoreRaw(idx, side, useLock);
+#ifdef _FELICITY_XQ_
+    if (!keepDraw120 && (score == EGTB_SCORE_DRAW_120 || score == -EGTB_SCORE_DRAW_120)) {
+        return EGTB_SCORE_DRAW;   /// a draw by the 60-move rule is a draw
+    }
+#endif
+    return score;
+}
+
+int EgtbFile::getScoreRaw(i64 idx, Side side, bool useLock)
 {
     checkToLoadHeaderAndTables(Side::none); // load all sides
     if (loadStatus == EgtbLoadStatus::error) {

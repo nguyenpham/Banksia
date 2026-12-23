@@ -45,6 +45,15 @@ namespace banksia {
     /////////////////////////////////////////////
     class Engine : public CompPlayer
     {
+    public:
+        /// Operating-system priority of the engine processes: -1 the parent's (inherited, the default), 0 normal, 1 below normal (POSIX nice 10), 2 idle
+        /// (nice 19; raising back to 0 may need rights on POSIX). A long book run should not slow
+        /// the desktop, and a match should not be starved by it. defaultProcessPriority is for every engine
+        /// (banksia's -priority); processPriority >= 0 overrides it for one engine.
+        static int defaultProcessPriority;
+        int processPriority = -1;
+        static bool setProcessPriority(TinyProcessLib::Process::id_type pid, int level);
+
     protected:
         /// Stops the process and joins its threads; derived destructors call it first (engine.cpp)
         void stopProcess();

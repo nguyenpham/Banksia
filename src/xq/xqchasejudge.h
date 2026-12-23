@@ -43,6 +43,7 @@ namespace banksia {
         static int testRules();
 
     private:
+        static int testRulesFile(const std::string& name);
         static bool testRules(const std::string& path);
         static bool testRules(const std::vector<std::string>& contentVec);
 

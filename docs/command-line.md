@@ -111,6 +111,9 @@ Options:
   -v on|off        Verbose: show or hide individual matches (default on).
   -configpath PATH Folder holding the configuration files.
   -r               Recover from the previous interrupted session.
+  -priority VALUE  Engines' process priority: normal, belownormal or idle
+                   (default: the same as banksia's own). Fixed-node or
+                   fixed-depth matches play the same at any priority.
 
 Utilities:
   -save-json FILE  Resolve everything, write it as a tournament json, exit.

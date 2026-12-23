@@ -105,6 +105,11 @@ namespace fegtb {
 
 #define EGTB_SCORE_PERPETUAL_BELOW 8001
 
+/// A draw only by the 60-move rule (the 120-ply cap of the perpetual
+/// "toward" values): +EGTB_SCORE_DRAW_120 = the side to move would win without the rule, - = it would lose.
+/// EgtbFile::getScore() reads it as EGTB_SCORE_DRAW unless EgtbFile::keepDraw120 is set; getScoreRaw() as stored
+#define EGTB_SCORE_DRAW_120 8001
+
 #endif
 
 

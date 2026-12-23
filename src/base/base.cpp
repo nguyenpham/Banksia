@@ -1756,6 +1756,10 @@ std::set<ChessVariant> BoardCore::detectVariantFromFENString(const std::string& 
     std::vector<char> board;
     [[maybe_unused]] auto slashCnt = 0, jieqiCnt = 0, errCnt = 0;
     for (auto ch : vec.at(0)) {
+        /// a jieqi FEN lists the men taken after the last rank, "…/X3KA3[B1R1r1c2] b": not squares
+        if (ch == '[') {
+            break;
+        }
         if (ch == '/') {
             slashCnt++;
         } else {

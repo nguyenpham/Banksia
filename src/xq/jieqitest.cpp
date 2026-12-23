@@ -507,6 +507,59 @@ namespace banksia {
                           + std::to_string(static_cast<int>(result.result)));
         }
 
+
+        /// A covered man taken is not written in the FEN's [...] list (never seen), so a FEN read
+        /// back counts the missing men as covered men taken (setupCapturedCount()); isValid() wants
+        /// on board + taken = 16.
+        void testFenAfterCoveredCapture()
+        {
+            const int W = static_cast<int>(Side::white), B = static_cast<int>(Side::black);
+
+            /// played: the covered man on Red's cannon point b2 jumps the screen on b7 and takes
+            /// the covered man on b9; the FEN written must read back as a valid position
+            JieqiBoard board;
+            board.newGame(startFen());
+            check(board._checkMake(9 * 7 + 1, 9 * 0 + 1, CANNON), "b2 takes the covered man on b9");
+            check(board.capturedCount[B][COVERXQ] == 1, "the board counts one covered man taken");
+            auto fen = board.getFen(false, false);
+            JieqiBoard again;
+            check(again.newGame(fen) && again.isValid(), "the FEN after a covered capture is valid: " + fen);
+            check(again.capturedCount[B][COVERXQ] == 1 && again.capturedCount[W][COVERXQ] == 0,
+                  "read back: one black covered man taken, no red one");
+
+            /// a real game (Club Xiangqi, both players 2800+): two red and three black covered men
+            /// taken, four revealed men of each side listed
+            const std::string midgame
+                    = "2xxk3x/4a4/7x1/3Cp1B2/br7/4N1P2/9/4P3A/4P4/X3KA3[B1R1C1N1r1c2p1] b - - 0 21";
+            JieqiBoard game;
+            check(game.newGame(midgame) && game.isValid(), "the middle-game jieqi FEN is valid");
+            check(game.capturedCount[W][COVERXQ] == 2 && game.capturedCount[B][COVERXQ] == 3,
+                  "two red and three black covered men taken");
+            check(game.capturedCount[W][ROOKXQ] == 1 && game.capturedCount[B][CANNON] == 2,
+                  "the listed men taken are kept");
+
+            /// the variant detector reads the placement only, not the men taken (it counted
+            /// "[B1R1…]" as squares and found no board)
+            const auto theSet = BoardCore::detectVariantFromFENString(midgame);
+            check(theSet.count(ChessVariant::jieqi) == 1,
+                  "a jieqi FEN with men taken is detected as jieqi (got " + std::to_string(theSet.size()) + " variants)");
+        }
+
+        /// A covered man's move handed over without what it reveals (a move made up by a tool, not one of the
+        /// game's, whose revelation is drawn): refused, the board unchanged. _make() asserted on it, and in
+        /// Release the man became one of no type
+        void testMoveWithoutRevelationIsRefused()
+        {
+            JieqiBoard board;
+            check(board.newGame(""), "the jieqi start position should load");
+            const auto fen = board.getFen();
+            Hist hist;
+            hist.move = MoveFull(board._getPiece(pawnFrom), pawnFrom, pawnDest, EMPTY);
+            check(!board.checkMake(hist, false), "a covered man's move without its revelation must be refused");
+            check(board.getFen() == fen && board.isValid(), "the refused move must leave the board as it was");
+            hist.move.promotion = CANNON;
+            check(board.checkMake(hist, false), "the same move with its revelation is made");
+        }
     } // namespace
 
     int runJieqiSelfTests()
@@ -526,6 +579,8 @@ namespace banksia {
         testBagInvariantsOverAGame();
         testChaseJudgeCloneReplaysReveal();
         testChaseJudgeOnRealJieqiRepetition();
+        testFenAfterCoveredCapture();
+        testMoveWithoutRevelationIsRefused();
 
         if (failures == 0) {
             std::cout << "All jieqi board self-tests passed." << std::endl;

@@ -16,6 +16,8 @@
  this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <iostream>
@@ -419,8 +421,18 @@ namespace banksia {
             contentVec.push_back(s);
         }
 
+        /// [RepetitionHold "2"]: judge at the threefold repetition, as the tournaments do
+        /// (asiarule-disputed.pgn); the AXF games are judged at the first repetition.
+        int hold = 1;
+        for (auto&& s : contentVec) {
+            auto k = s.find("[RepetitionHold \"");
+            if (k != std::string::npos) {
+                hold = std::max(1, std::atoi(s.c_str() + k + 17));
+            }
+        }
+
         XqBoard board;
-        board.repetitionThreatHold = 1;
+        board.repetitionThreatHold = hold;
 
         std::map<std::string, std::string> itemMap;
         std::vector<Hist> moveVec;
@@ -445,7 +457,7 @@ namespace banksia {
             assert(board2->isValid());
             assert(board2->getHistListSize() == board.getHistListSize());
 
-            board2->repetitionThreatHold = 1;
+            board2->repetitionThreatHold = hold;
 
             auto resultType2 = resultType == ResultType::win    ? ResultType::loss
                                : resultType == ResultType::loss ? ResultType::win
@@ -506,29 +518,48 @@ namespace banksia {
             }
         }
 
-        const auto axfFileName = findTestFile("asiarule.pgn");
-        if (axfFileName.empty()) {
-            std::cout << "AsiaRule.pgn not found; nothing to test." << std::endl;
-            return failures;
+        /// The AXF book's 108 games, then the regression set of disputed real games (when found).
+        for (auto&& name : { "asiarule.pgn", "asiarule-disputed.pgn" }) {
+            failures += testRulesFile(name);
         }
-        auto vec = readTextFileToArray(axfFileName);
+        return failures;
+    }
+
+    /// One test file: every game whose result is set must get that result from the
+    /// judge, and the flipped one on the rotated board. A game with result "*" (a
+    /// readme entry) is skipped.
+    int XqChaseJudge::testRulesFile(const std::string& name)
+    {
+        const auto path = findTestFile(name);
+        if (path.empty()) {
+            std::cout << name << " not found; nothing to test." << std::endl;
+            return 0;
+        }
+        auto vec = readTextFileToArray(path);
 
         std::vector<std::string> contentVec;
-        std::map<std::string, std::string> itemMap;
-        std::vector<Hist> moveVec;
-
         int idx = 0, correctCnt = 0;
 
         for (size_t i = 0, n = vec.size(); i < n; ++i) {
             auto line = vec.at(i);
+            if (i + 1 == n && !line.empty()) {
+                contentVec.push_back(line);
+                line.clear();
+            }
             if (line.find("[Event") != std::string::npos || i + 1 == n) {
                 if (!contentVec.empty()) {
-                    idx++;
-
-                    if (testRules(contentVec)) {
-                        correctCnt++;
+                    bool hasResult = false;
+                    for (auto&& s : contentVec) {
+                        if (s.find("[Result") != std::string::npos) {
+                            hasResult = s.find("\"*\"") == std::string::npos;
+                        }
                     }
-
+                    if (hasResult) {
+                        idx++;
+                        if (testRules(contentVec)) {
+                            correctCnt++;
+                        }
+                    }
                     contentVec.clear();
                 }
             }
@@ -538,11 +569,10 @@ namespace banksia {
             }
         }
 
-        std::cout << axfFileName << ": total " << idx << ", correct " << correctCnt
+        std::cout << path << ": total " << idx << ", correct " << correctCnt
                   << (idx == correctCnt ? "  (all)" : "  *** SOME FAILED ***") << std::endl;
 
-        failures += idx - correctCnt;
-        return failures;
+        return idx - correctCnt;
     }
 
 #endif

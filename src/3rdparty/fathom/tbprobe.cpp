@@ -1023,6 +1023,17 @@ SyzygyInfoRec SyzygyTablebase::tbInit(const std::string& str)
     if (key != key2)
         add_to_hash(be, key2);
 
+    /*
+     * Keep TB_LARGEST (what callers test before probing) in step with the
+     * tables now known. tb_init() sets it only at its end, so a table added
+     * here later (a file that finished downloading) was never probed until
+     * the program restarted: tb_init() with the same folder returns at once.
+     */
+    if (TB_MaxCardinality > TB_LARGEST)
+        TB_LARGEST = TB_MaxCardinality;
+    if (TB_MaxCardinalityDTM > TB_LARGEST)
+        TB_LARGEST = TB_MaxCardinalityDTM;
+
     return rec;
 }
 

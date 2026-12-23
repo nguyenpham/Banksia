@@ -37,6 +37,11 @@
 #include "mng/gamemng.h"
 #include "consolerunner.h"
 #include "platformhooks.h"
+#include "player/engine.h"
+
+#include <cctype>
+#include <string>
+#include <vector>
 
 /// The core expects the host application to own this singleton. It lives in the
 /// executable, not in consolerunner.cpp, so that another host reusing that file
@@ -141,6 +146,38 @@ static void installShutdownHandlers()
 #endif
 }
 
+/// -priority normal|belownormal|idle: the
+/// operating-system priority of every engine process (Engine::defaultProcessPriority). Taken out of the command
+/// line here, before the cutechess-style and Banksia parsers, so both spellings of a run accept it anywhere.
+/// Fixed-node matches lose nothing at a low priority; a time-control match beside other work should stay normal.
+static bool takePriority(int& argc, const char**& argv)
+{
+    static std::vector<const char*> kept;
+    kept.assign(argv, argv + argc);
+    for (size_t i = 1; i < kept.size(); ++i) {
+        std::string a = kept[i];
+        if (a != "-priority" && a != "--priority") continue;
+        if (i + 1 >= kept.size()) {
+            std::cerr << "Error: -priority needs a value: normal, belownormal or idle\n";
+            return false;
+        }
+        std::string v = kept[i + 1];
+        for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (v == "normal") banksia::Engine::defaultProcessPriority = 0;
+        else if (v == "belownormal" || v == "below" || v == "low") banksia::Engine::defaultProcessPriority = 1;
+        else if (v == "idle") banksia::Engine::defaultProcessPriority = 2;
+        else {
+            std::cerr << "Error: -priority " << kept[i + 1] << ": expected normal, belownormal or idle\n";
+            return false;
+        }
+        kept.erase(kept.begin() + static_cast<long>(i), kept.begin() + static_cast<long>(i) + 2);
+        --i;
+    }
+    argc = static_cast<int>(kept.size());
+    argv = kept.data();
+    return true;
+}
+
 int main(int argc, const char* argv[])
 {
 #if defined(_MSC_VER)
@@ -163,6 +200,10 @@ int main(int argc, const char* argv[])
 #if defined(_WIN32)
     utf8CommandLine(argc, argv);
 #endif
+
+    if (!takePriority(argc, argv)) {
+        return 1;
+    }
 
     if (argc < 2) {
         banksia::ConsoleRunner::showUsage(banksia::getAppName());

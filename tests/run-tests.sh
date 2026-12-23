@@ -62,6 +62,24 @@ echo "banksia behavioural tests  ($BIN)"
 # ---------------------------------------------------------------- self-test
 if "$BIN" -self-test >/dev/null 2>&1; then ok "--self-test"; else bad "--self-test"; fi
 
+# The Asian-rules suite inside banksia-xq's -self-test: the AXF book (asiarule.pgn, 108 games) and the
+# disputed real games (asiarule-disputed.pgn), both in the folder BANKSIA_XQ_RULES names. Skipped when it
+# is not set or either file is missing.
+XQBIN="${BANKSIA_XQ_BIN:-$(dirname "$BIN")/banksia-xq}"
+XQRULES="${BANKSIA_XQ_RULES:-}"
+if [ -x "$XQBIN" ] && [ -f "$XQRULES/asiarule.pgn" ] && [ -f "$XQRULES/asiarule-disputed.pgn" ]; then
+    xqout=$( ( cd "$XQRULES" && "$XQBIN" -self-test ) 2>&1 )
+    if echo "$xqout" | grep -q "asiarule.pgn: total 108, correct 108" \
+        && echo "$xqout" | grep -Eq "asiarule-disputed.pgn: total ([0-9]+), correct \1  \(all\)"; then
+        ok "Asian rules: AXF book + disputed games"
+    else
+        bad "Asian rules: AXF book + disputed games"; echo "$xqout" | grep -E "total|ruled|Event" | head -20
+    fi
+else
+    skipt "Asian rules (no $XQBIN or no PGNs in $XQRULES)"
+fi
+
+
 if [ -z "$ENGINE" ]; then
     echo
     echo "  Set BANKSIA_ENGINE to a UCI engine to run the rest."
