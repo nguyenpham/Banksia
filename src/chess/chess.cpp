@@ -740,6 +740,12 @@ void ChessBoard::genBishop(std::vector<MoveFull>& moves, Side, int pos, bool one
 
 void ChessBoard::genPawn(std::vector<MoveFull>& moves, Side side, int pos) const
 {
+    // A pawn on the first or last rank (a wrong FEN, a move made without its promotion) has no moves: the squares
+    // ahead are off the board, and reading them threw std::out_of_range (2026-12-24)
+    if (pos < 8 || pos >= 56) {
+        return;
+    }
+
     auto captureOnly = false;
     auto col = getColumn(pos);
 
