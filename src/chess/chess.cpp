@@ -230,8 +230,20 @@ std::string ChessBoard::toString() const
 
 void ChessBoard::checkEnpassant()
 {
-    if ((enpassant >= 16 && enpassant < 24) || (enpassant >= 40 && enpassant < 48)) {
-        return;
+    /// Only a square the side NOT to move has just passed with a pawn (2026-12-24, banksiagui
+    /// docs/screen-connect.md §55): "... w KQkq e3 ..." - the side changed, the square left - was kept,
+    /// written back by getFen() and sent to engines, and Stockfish's family stops at such a FEN
+    /// ("Invalid en-passant square"). The square must be on the right row for the side to move, empty,
+    /// the pawn in front of it and the square it came from empty.
+    /// (_getPiece, not getPiece: the caller holds the board's lock.)
+    const auto white = side == Side::white; // to move: a black pawn has passed, row 2 (rank 6)
+    if (isPositionValid(enpassant) && (side == Side::white || side == Side::black)
+        && enpassant / 8 == (white ? 2 : 5)) {
+        const auto pawn = _getPiece(enpassant + (white ? 8 : -8));
+        if (pawn.type == PAWNSTD && pawn.side == (white ? Side::black : Side::white)
+            && _getPiece(enpassant).isEmpty() && _getPiece(enpassant + (white ? -8 : 8)).isEmpty()) {
+            return;
+        }
     }
     enpassant = -1;
 }
