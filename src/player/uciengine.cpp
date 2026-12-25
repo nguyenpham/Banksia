@@ -1099,6 +1099,8 @@ bool UciEngine::parseInfo(const std::string& line)
     /// info depth 4 seldepth 8 nodes 4595 nps 2297500 score cp 67 time 2 hashfull 0 pv c1e3 e7c5 b1c3 e8g8
 
     auto boundLine = false;
+    /// "info depth 30 currmove e2e4 currmovenumber 1": neither a score nor a PV (2026-12-25)
+    auto statusLine = p == std::string::npos;
     for (size_t i = 0, lastUnknown = 100000, n = vec.size(); i < n; i++) {
         auto name = vec.at(i);
         /// "score cp -41 lowerbound": the score is only a bound and the PV is cut (exactPvs)
@@ -1155,6 +1157,7 @@ bool UciEngine::parseInfo(const std::string& line)
         }
 
         if (name == "score") {
+            statusLine = false;
             ++i;
             std::lock_guard<std::mutex> dolock(esMutex);
             es.mating = false;
@@ -1190,6 +1193,7 @@ bool UciEngine::parseInfo(const std::string& line)
 
         /// NewGG may send "mate" without "score"
         if (name == "mate") {
+            statusLine = false;
             ++i;
             std::lock_guard<std::mutex> dolock(esMutex);
             es.mating = true;
@@ -1370,7 +1374,7 @@ bool UciEngine::parseInfo(const std::string& line)
             std::lock_guard<std::mutex> dolock(esMutex);
             copy = es;
         }
-        addScore(copy);
+        addScore(copy, true, statusLine);
     }
 
     return false;

@@ -33,7 +33,9 @@ namespace banksia {
         bool hasNNUE() const;
         bool hasMovesLeft() const;
 
-        void addScore(const EngineScore& es);
+        /// statusLine: the engine's line had no score and no PV; es then still holds those of the line
+        /// before, which must not become a new row (2026-12-25)
+        void addScore(const EngineScore& es, bool statusLine = false);
         bool addString(const std::string& str);
         void clear();
 
@@ -70,7 +72,7 @@ namespace banksia {
         virtual int playerCount() const { return 1; }
         virtual CompPlayer* getPlayerAt(int) { return this; }
 
-        void addScore(EngineScore& es, bool doLog = true);
+        void addScore(EngineScore& es, bool doLog = true, bool statusLine = false);
 
         EvalRecord evalRecord;
 

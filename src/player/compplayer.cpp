@@ -88,8 +88,17 @@ bool EvalRecord::hasMovesLeft() const
     return false;
 }
 
-void EvalRecord::addScore(const EngineScore& es)
+void EvalRecord::addScore(const EngineScore& es, bool statusLine)
 {
+    /// Stockfish's "info depth 30 currmove ..." comes before the lines of depth 30: the line of depth 29
+    /// was listed again as one of depth 30 (2026-12-25, ported from banksiagui, its docs/engine-info.md §7).
+    /// An engine that never sent a PV keeps its rows of depth and nodes.
+    if (statusLine && !es.pv.empty()
+        && (engineScoreList.empty() || engineScoreList.front().depth != es.depth
+            || engineScoreList.front().multipv != es.multipv)) {
+        return;
+    }
+
     if (engineScoreList.empty() || engineScoreList.front().depth != es.depth
         || engineScoreList.front().multipv != es.multipv) {
         if (!engineScoreList.empty() && engineScoreList.front().empty()) {
@@ -250,7 +259,7 @@ void CompPlayer::logScore(EngineScoreType est, int idx)
     }
 }
 
-void CompPlayer::addScore(EngineScore& _es, bool doLog)
+void CompPlayer::addScore(EngineScore& _es, bool doLog, bool statusLine)
 {
     if (_es.depth <= 0) {
         return;
@@ -259,7 +268,7 @@ void CompPlayer::addScore(EngineScore& _es, bool doLog)
     _es.idNumber = idNumber;
     {
         std::lock_guard<std::mutex> dolock(evalRecordMutex);
-        evalRecord.addScore(_es);
+        evalRecord.addScore(_es, statusLine);
     }
 
     if (doLog) {
