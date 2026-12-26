@@ -147,6 +147,9 @@ void Engine::stopProcess()
 {
     std::thread* worker = nullptr;
     TinyProcessLib::Process::id_type pid = 0;
+    /// before the look at processId: the worker sets processId, then looks at this. Without it a
+    /// process made in between was killed neither here nor by the worker
+    quitAsked = true;
     {
         std::lock_guard<std::mutex> lock(writeMutex);
         worker = pThread;

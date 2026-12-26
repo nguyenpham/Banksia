@@ -282,6 +282,13 @@ Process::id_type Process::open(const std::function<void()> &function) noexcept {
     _exit(EXIT_FAILURE);
   }
 
+  /// The child's own process group is made here too, not only by the child: kill() signals the group
+  /// (-pid), and the child closes thousands of descriptors before it gets to its setpgid(). A kill sent
+  /// in that time (an engine started and stopped at once) found no such group and was lost: the
+  /// engine ran on, and whoever waited for its end, e.g. PlayerMng's tick thread, waited for ever.
+  /// EACCES (the child has called exec already) means that it is done.
+  setpgid(pid, pid);
+
   if(stdin_fd)
     close(stdin_p[0]);
   if(stdout_fd)
