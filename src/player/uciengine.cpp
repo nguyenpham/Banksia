@@ -330,7 +330,10 @@ bool UciEngine::goPonder()
         auto vec = getGoString(ponderingMove);
         r = write(vec);
 
-        updatePvBoard();
+        {
+            std::lock_guard<std::mutex> boardLock(boardSwapMutex); // it reads board
+            updatePvBoard();
+        }
         assert(pvBoard);
         if (pvBoard->checkMake(ponderingMove.from, ponderingMove.dest, ponderingMove.promotion)) {
             /// HistBasic holds std::strings: assigning it frees and reallocates
@@ -344,6 +347,16 @@ bool UciEngine::goPonder()
     return r;
 }
 
+
+/// Player::updateBoard() is `board = clone(board)`: the pointer is read, a clone is made into it, the
+/// pointer is written back. When the engine's thread swapped the waiting board in (adoptPendingBoard)
+/// between the two, the old pointer came back and board and pendingBoard were the same object: deleted
+/// twice with the engine (heap corruption). Never call it with boardSwapMutex held.
+void UciEngine::updateBoard()
+{
+    std::lock_guard<std::mutex> lock(boardSwapMutex);
+    Engine::updateBoard();
+}
 
 void UciEngine::adoptPendingBoard()
 {

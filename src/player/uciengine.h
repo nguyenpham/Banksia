@@ -59,6 +59,7 @@ namespace banksia {
         virtual bool isWaitingReady() const override;
         virtual bool sendPong();
 
+        virtual void updateBoard() override;
         virtual bool goPonder() override;
         virtual bool go() override;
 
