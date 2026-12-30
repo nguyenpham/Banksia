@@ -1359,7 +1359,15 @@ bool TourMng::createMatchList()
     playingTourMngData.tourTimeControllerRecord.cloneFrom(timeControllerRecord);
     playingTourMngData.tourOddTimerPlayerMap = oddTimerPlayerMap;
 
-    if (playingTourMngData.createMatchList(matchRecordList, true) > 0) {
+    /// made aside and put in place under the lock: the GUI's Tournament panel reads the list (getMatchRecord())
+    /// while this runs on a worker thread, and read it while it grew (2026-12-30)
+    std::vector<MatchRecord*> newList;
+    const auto newCnt = playingTourMngData.createMatchList(newList, true);
+    {
+        std::lock_guard<std::mutex> dolock(matchRecordListMutex);
+        matchRecordList.swap(newList);
+    }
+    if (newCnt > 0) {
         createOpenings();
         requestSaveMatchRecords();
 
