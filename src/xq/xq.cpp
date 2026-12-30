@@ -119,7 +119,7 @@ using namespace banksia;
 static const int8_t legalPosBits[] = { 0, 1, 2, 4, 0, 0, 0, 8, 16 };
 
 static const int8_t legalPositions[90] = {
-    16, 16, 29, 19, 17, 19, 20, 16, 16, 0, 0,  0, 1,  3, 1, 0,  0, 0, 4, 16, 0, 3, 5,
+    16, 16, 20, 19, 17, 19, 20, 16, 16, 0, 0,  0, 1,  3, 1, 0,  0, 0, 4, 16, 0, 3, 5,
     3,  0,  16, 4,  24, 0,  24, 0,  24, 0, 24, 0, 24, 8, 0, 12, 0, 8, 0, 12, 0, 8,
 
     8,  8,  8,  8,  8,  8,  8,  8,  8,  8, 8,  8, 8,  8, 8, 8,  8, 8, 8, 8,  8, 8, 8,
@@ -323,14 +323,11 @@ bool XqBoard::isValid() const
         auto sd = static_cast<int>(p.side);
         cnt[sd][p.type]++;
 
-#ifdef _COVERXQ_
-        if (variant == ChessVariant::COVERXQ && p.type != KING) {
-            if (p.type == static_cast<int>(PieceTypeXq::COVERXQ) && originalBoard()[i].isEmpty()) {
-                return false;
-            }
-        } else
-#endif
-                if (variant != ChessVariant::jieqi || p.type == KING) {
+        /// a covered man has not moved: it stands on a starting square of its own side. One elsewhere moved as no piece at all
+        if (p.type == COVERXQ && (originalBoard()[i].isEmpty() || originalBoard()[i].side != p.side)) {
+            return false;
+        }
+        if (variant != ChessVariant::jieqi || p.type == KING) {
             auto flag = legalPosBits[p.type];
             if (flag) {
                 auto k = p.side == Side::white ? (89 - i) : i;
@@ -355,6 +352,11 @@ bool XqBoard::isValid() const
                 return false;
             }
         }
+    }
+
+    /// in jieqi the sums below cannot see a missing general: it counted as one more covered man taken
+    if (cnt[0][KING] != 1 || cnt[1][KING] != 1) {
+        return false;
     }
 
     /// Total
@@ -451,6 +453,8 @@ bool XqBoard::_setFen(const std::string& fen)
 
     auto vec = splitString(str, ' ');
     if (vec.empty() || vec.at(0).empty()) {
+        side = Side::white;
+        _setFenComplete(); /// an empty board, but a consistent one
         return false;
     }
 
@@ -459,6 +463,8 @@ bool XqBoard::_setFen(const std::string& fen)
     /// captured enclosed in brackets [ ]
     std::vector<std::string> fiedlOneVec = splitString(fieldOne, '[');
     if (fiedlOneVec.empty()) { /// something wrong
+        side = Side::white;
+        _setFenComplete(); /// an empty board, but a consistent one
         return false;
     }
 
@@ -571,7 +577,7 @@ bool XqBoard::_setFen(const std::string& fen)
         startFen = getFen();
     }
 
-    assert(!ok || pieceList_isValid());
+    /// more men of a kind than a full set do not fit the piece list: isValid() refuses such a board, no assertion here
     return ok;
 }
 
@@ -1732,6 +1738,7 @@ bool XqBoard::_checkMake(int from, int dest, int promotion)
 
     auto piece = _getPiece(from);
     if (piece.isEmpty() || piece.side != side || piece.side == _getPiece(dest).side
+        || _getPiece(dest).type == KING /// a FEN with the general to be taken: no board is left without one
         || !Move::isValidPromotion(promotion)) {
         return false;
     }
@@ -3061,8 +3068,14 @@ bool XqBoard::isXqFenValid(const std::string& fen)
     memset(pieceCnt, 0, sizeof(pieceCnt));
 
     auto vec = splitString(fen, ' ');
+    if (vec.empty()) {
+        return false; /// only spaces
+    }
     auto frontString = vec.front();
     auto thefenVec = splitString(frontString, '[');
+    if (thefenVec.empty()) {
+        return false; /// only brackets
+    }
     auto thefen = thefenVec.front();
 
     auto errCnt = 0, pos = 0;

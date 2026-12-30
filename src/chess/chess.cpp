@@ -317,6 +317,9 @@ bool ChessBoard::_setFen(const std::string& fen)
     setFenCastleRights_clear();
 
     auto vec = splitString(str, ' ');
+    if (vec.empty()) {
+        vec.push_back(std::string()); /// only spaces: an empty board
+    }
     auto thefen = vec.front();
 
     auto ok = true;
@@ -402,6 +405,9 @@ bool ChessBoard::isChessFenValid(const std::string& fen)
     memset(pieceCnt, 0, sizeof(pieceCnt));
 
     auto vec = splitString(fen, ' ');
+    if (vec.empty()) {
+        return false; /// only spaces
+    }
     auto thefen = vec.front();
 
     auto errCnt = 0, pos = 0;

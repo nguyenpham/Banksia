@@ -1529,7 +1529,7 @@ bool Game::parsePGN(const std::vector<std::string>& contentVec, std::map<std::st
             auto p = s.find("[");
             if (p == 0) {
                 p++;
-                if (isalpha(s.at(p))) {
+                if (p < s.length() && isalpha(static_cast<unsigned char>(s[p]))) { /// a line "[" alone threw out_of_range
                     std::string key;
                     for (auto q = p + 1; q < s.length(); q++) {
                         if (s.at(q) <= ' ') {

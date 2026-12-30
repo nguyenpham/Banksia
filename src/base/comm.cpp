@@ -283,7 +283,9 @@ namespace banksia {
             ch += 'a' - 'A';
         }
         const char* p = strchr(pieceTypeName, ch);
-        if (p != nullptr) {
+        /// not the table's last letter, 'x' (a covered piece), nor its closing zero, which strchr finds too: a chess board's
+        /// tables end at the pawn
+        if (p != nullptr && ch != 0 && ch != 'x') {
             return static_cast<int>(p - pieceTypeName);
         }
         return EMPTY;
