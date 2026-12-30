@@ -1403,6 +1403,9 @@ void XqBoard::_gen(std::vector<MoveFull>& moves, Side side, int forPieceType) co
 
         switch (theType) {
             case PieceTypeXq::king: {
+                if (!canLocatePiece(KING, side, pos)) {
+                    break; /// outside its palace (a wrong FEN, a board being edited): the squares beside were read off the board
+                }
                 auto col = pos % 9;
                 if (col != 3) { /// go left
                     gen_addMove(moves, pos, pos - 1, captureOnly);

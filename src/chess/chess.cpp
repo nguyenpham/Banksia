@@ -1503,6 +1503,7 @@ bool ChessBoard::_checkMake(int from, int dest, int promotion)
 
     auto piece = _getPiece(from), cap = _getPiece(dest);
     if (piece.isEmpty() || piece.side != side
+        || cap.type == KING /// a FEN with the king to be taken: no board is left without one
         || (piece.side == cap.side
             && (variant != ChessVariant::chess960 || piece.type != KING
                 || cap.type != static_cast<int>(PieceTypeStd::rook)))
