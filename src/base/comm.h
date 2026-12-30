@@ -50,6 +50,14 @@
 
 namespace banksia {
 
+    /// ASCII only, for any char: the ones of <cctype> are undefined for a negative char, i.e. for every byte of a
+    /// letter with an accent or a Chinese character; Windows' debug library stops the program there (2026-12-30)
+    inline bool isDigit(char c) { return c >= '0' && c <= '9'; }
+    inline bool isUpper(char c) { return c >= 'A' && c <= 'Z'; }
+    inline bool isAlpha(char c) { return isUpper(c) || (c >= 'a' && c <= 'z'); }
+    inline bool isAlnum(char c) { return isAlpha(c) || isDigit(c); }
+
+
     extern const char* BANKSIA_VERSION;
 
     std::string getVersion();

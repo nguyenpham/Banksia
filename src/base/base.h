@@ -39,15 +39,17 @@ namespace banksia {
     class BoardData
     {
     public:
-        Side side;
+        /// defined values from the start: a board shown before newGame() had a random side to move, and an
+        /// engine asked to analyse it ended the program (Banksia GUI, animated GIF window, 2026-12-30)
+        Side side = Side::none;
 
-        int status;
+        int status = 0;
         Result result;
 
         int repetitionThreatHold = 2; // 2 + 1 itself = 3 times
         bool xqRepetitionFofeiteForLastMoveOnly = false;
-        int quietCnt, fen_quietCnt, fen_fullMoveCnt = 1;
-        u64 hashKey;
+        int quietCnt = 0, fen_quietCnt = 0, fen_fullMoveCnt = 1;
+        u64 hashKey = 0;
 
         std::string startFen;
 

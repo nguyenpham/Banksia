@@ -2104,7 +2104,7 @@ std::vector<Move> XqBoard::coordinateString2Moves(const std::string& str, const 
     auto list = splitString(ss, ' ');
     for (auto&& s : list) {
         auto ch = s.at(0);
-        if (isdigit(ch)) continue;
+        if (isDigit(ch)) continue;
 
         Move m = xqMoveFromCoordiateString(s, mf);
         moves.push_back(m);
@@ -2290,7 +2290,7 @@ Move XqBoard::moveFromString_san(const std::string& str, const MoveFormat& mf)
                 from = xqCoordinateStringToPos(s.c_str(), mf);
             } else {
                 char ch = s.at(0);
-                if (isdigit(ch)) {
+                if (isDigit(ch)) {
                     fromRow = 9 - ch + '0';
 
                     if (mf.rankFrom1 && fromRow > 0) {
@@ -2386,11 +2386,11 @@ Move XqBoard::moveFromTraditionalString(const std::string& s, const MoveFormat& 
 
     if (variant == ChessVariant::jieqi) {
         auto ch = s.at(s.length() - 1);
-        if (std::isalpha(ch)) {
+        if (isAlpha(ch)) {
             auto pt = xqCharactorToPieceType(ch);
             if (pt > KING && pt < COVERXQ) {
                 ch = s.at(s.length() - 2);
-                promoting = !std::isalnum(ch);
+                promoting = !isAlnum(ch);
             }
         }
     }
@@ -2399,7 +2399,7 @@ Move XqBoard::moveFromTraditionalString(const std::string& s, const MoveFormat& 
     char ch = s.at(i);
 
     auto pieceType = static_cast<int>(PieceTypeXq::pawn);
-    if (isalpha(ch)) {
+    if (isAlpha(ch)) {
         i++;
         if (ch >= 'A' && ch <= 'Z') {
             ch += 'a' - 'A';
@@ -2418,14 +2418,14 @@ Move XqBoard::moveFromTraditionalString(const std::string& s, const MoveFormat& 
 
     if (pieceType == KING) {
         from = findKing(side);
-        if (isdigit(s.at(i))) {
+        if (isDigit(s.at(i))) {
             i++;
         }
     } else {
         int fromCol = -1;
         char ch = s.at(i);
         i++;
-        if (isdigit(ch)) {
+        if (isDigit(ch)) {
             fromCol = ch - '0';
             if (fromCol < 1 || fromCol > 9) {
                 return Move::illegalMove;
@@ -2503,7 +2503,7 @@ Move XqBoard::moveFromTraditionalString(const std::string& s, const MoveFormat& 
     i++;
 
     char target = s.at(i);
-    if (!isdigit(target)) {
+    if (!isDigit(target)) {
         return Move::illegalMove;
     }
 

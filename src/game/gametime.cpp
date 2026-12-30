@@ -39,12 +39,14 @@ bool GameTimeController::isMultMode() const
 
 const TimeController& GameTimeController::getTimeController(Side side) const
 {
-    return timeControllers[static_cast<int>(side)];
+    /// two clocks: Side::none (a board without a position) read past them (2026-12-30)
+    return timeControllers[side == Side::black ? 0 : 1];
 }
 
 TimeController& GameTimeController::getTimeController(Side side)
 {
-    return timeControllers[static_cast<int>(side)];
+    /// two clocks: Side::none (a board without a position) read past them (2026-12-30)
+    return timeControllers[side == Side::black ? 0 : 1];
 }
 
 void GameTimeController::startMoveTimeClock()

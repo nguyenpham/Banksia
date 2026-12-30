@@ -3540,10 +3540,9 @@ Value Value::get(ArrayIndex index, const Value& defaultValue) const {
 bool Value::isValidIndex(ArrayIndex index) const { return index < size(); }
 
 Value const* Value::find(char const* begin, char const* end) const {
-  JSON_ASSERT_MESSAGE(type() == nullValue || type() == objectValue,
-                      "in Json::Value::find(begin, end): requires "
-                      "objectValue or nullValue");
-  if (type() == nullValue)
+  // Banksia (2026-12-30): a list, a number or a text has no members; jsoncpp throws here, so
+  // isMember() on a file of another shape ended the program. Keep this when updating jsoncpp.
+  if (type() != objectValue)
     return nullptr;
   CZString actualKey(begin, static_cast<unsigned>(end - begin),
                      CZString::noDuplication);

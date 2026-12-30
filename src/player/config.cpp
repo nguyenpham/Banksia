@@ -86,7 +86,9 @@ bool Config::load(const Json::Value& obj)
     /// root items: app, comment, options
     /// "app" is used to group important information and show on top of all others
 
-    if (!obj.isMember("app")) {
+    /// Valid JSON of another shape - a list, a number, "app" that is a text - is refused: isMember()
+    /// throws on it (2026-12-30, ported from banksiagui)
+    if (!obj.isObject() || !obj.isMember("app") || !obj["app"].isObject()) {
         return false;
     }
 

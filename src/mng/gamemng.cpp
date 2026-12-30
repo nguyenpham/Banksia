@@ -1119,6 +1119,9 @@ Json::Value GameMng::createJsonForSaving()
 {
     Json::Value sample, base;
     JsonSavable::loadFromJsonFile(jsonPath, sample, true);
+    if (!sample.isObject()) { /// a file of another shape (a list, a number) is written anew
+        sample = Json::Value(Json::objectValue);
+    }
 
     if (!isTournament) {
         Json::Value tmp;

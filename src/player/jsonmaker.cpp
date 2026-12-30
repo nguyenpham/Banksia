@@ -335,6 +335,9 @@ void JsonMaker::completed()
     {
         Json::Value jsonData;
         JsonSavable::loadFromJsonFile(jsonTourMngPath, jsonData, false);
+        if (!jsonData.isObject()) {
+            jsonData = Json::Value(Json::objectValue);
+        }
 
         Json::Value sample;
         JsonSavable::loadFromJsonString(jsonTourString(), sample, true);

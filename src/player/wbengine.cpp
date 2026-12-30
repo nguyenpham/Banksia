@@ -890,7 +890,7 @@ bool WbEngine::_oppositeMadeMove(const Move& move, const std::string& sanMoveStr
 bool WbEngine::engineMove(const std::string& moveString)
 {
     if (moveString.length() < 2
-        || !isalpha(moveString.at(
+        || !isAlpha(moveString.at(
                 0))) { /// some engines don't orbey 'force' and create moves too fast -> ignore some cases
         return false;
     }
@@ -996,7 +996,7 @@ void WbEngine::parseThinking(const std::string& line)
                     continue;
                 }
                 auto ch = s.at(0);
-                if (ch == '.' || isdigit(ch)) {
+                if (ch == '.' || isDigit(ch)) {
                     continue;
                 }
 
@@ -1037,7 +1037,7 @@ void WbEngine::parseLine(int cmdInt, const std::string& /*cmdString*/, const std
             return;
         }
         auto ch = line.front();
-        if (isdigit(ch)) { /// it may be thinking output -> ignore
+        if (isDigit(ch)) { /// it may be thinking output -> ignore
             parseThinking(line);
         }
         return;

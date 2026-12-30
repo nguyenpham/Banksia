@@ -609,7 +609,7 @@ void BookPgn::loadVecData(const std::vector<std::string>& vec, bool keepFullText
             const auto first = s.find_first_not_of(" \t");
             const auto tagAfterMoves = first != std::string::npos && s[first] == '['
                     && moveText.find_first_not_of(" \t\r\n") != std::string::npos;
-            if (isFen || tagAfterMoves || (p != std::string::npos && !isalpha(s.at(p + 6)))) {
+            if (isFen || tagAfterMoves || (p != std::string::npos && !isAlpha(s.at(p + 6)))) {
                 flush();
                 if (!isFen) {
                     originText.clear();

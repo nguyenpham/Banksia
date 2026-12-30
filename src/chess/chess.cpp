@@ -2301,7 +2301,7 @@ Move ChessBoard::moveFromString_san(const std::string& str, const MoveFormat& mf
                 from = coordinateStringToPos(s.c_str(), mf);
             } else {
                 char ch = s.at(0);
-                if (isdigit(ch)) {
+                if (isDigit(ch)) {
                     fromRow = 8 - ch + '0';
                 } else if (ch >= 'a' && ch <= 'z') {
                     fromCol = ch - 'a';
@@ -2364,7 +2364,7 @@ std::vector<Move> ChessBoard::coordinateString2Moves(const std::string& str)
     auto list = splitString(ss, ' ');
     for (auto&& s : list) {
         auto ch = s.at(0);
-        if (isdigit(ch)) continue;
+        if (isDigit(ch)) continue;
 
         Move m = ChessBoard::chessMoveFromCoordiateString(s);
         moves.push_back(m);
