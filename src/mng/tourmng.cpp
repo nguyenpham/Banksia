@@ -714,6 +714,7 @@ void TourMng::finishTournament()
 
 int TourMng::getMatchRecordListSize() const
 {
+    std::lock_guard<std::mutex> dolock(matchRecordListMutex);
     return static_cast<int>(matchRecordList.size());
 }
 
