@@ -15,6 +15,13 @@ own code. Most of what version 3 did, version 4 still does
   of plies caught up. It is now the starting FEN's number plus one for every
   move of Black since.
 
+- **Chess: taking back promotions.** When a promoted queen and the first one were
+  both taken, going back over the game could write past the board's piece list,
+  or leave a pawn out of it (a legal game: 1. b4 Nf6 2. b5 Ne4 3. b6 Nc3 4. bxa7
+  d5 5. axb8=Q Nxd1 6. Qxc8 Qxc8). The list is now made anew from the board.
+  Checked: 2,000 random games taken back, 735 wrong before, 0 after; `-self-test`
+  of both programs; `tests/run-tests.sh` 7 passed, 1 skipped.
+
 ## Version 4.0.2
 
 A bug-fix release.
