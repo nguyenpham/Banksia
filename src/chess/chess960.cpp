@@ -157,6 +157,10 @@ bool ChessBoard960::isValidCastleRights() const
 {
     auto c = castleRights[0] | castleRights[1];
     if (c) {
+        /// rights without a king in its first rank: the test of ChessBoard would look outside the board (2027-01-02)
+        if (castleRights_column_king < 0 || castleRights_column_king >= 8) {
+            return false;
+        }
         if ((c & CastleRight_long)
             && (castleRights_column_rook_left < 0 || castleRights_column_rook_left >= 8)) {
             return false;
@@ -290,14 +294,14 @@ void ChessBoard960::setFenCastleRights(const std::string& str)
 // X-FEN
 std::string ChessBoard960::getFenCastleRights() const
 {
-    assert(castleRights_column_rook_left >= 0
-           && castleRights_column_rook_right - castleRights_column_rook_left >= 2
-           && castleRights_column_rook_right < 8);
+    /// each right needs the column of its own rook, no more: a position with one right, or without any, has no column
+    /// of the other rook (-1); an assertion asked for both. A right without a column is left out (2027-01-02)
+    const auto hasColumn = [](int column) { return column >= 0 && column < 8; };
     std::string s;
     if (castleRights[W] + castleRights[B]) {
         if (castleRights[W]) {
             int kingPos = findKing(banksia::Side::white);
-            if (castleRights[W] & CastleRight_short) {
+            if ((castleRights[W] & CastleRight_short) && hasColumn(castleRights_column_rook_right)) {
                 auto outer = true; // find outer rook
                 for (auto i = 63; i > kingPos; i--) {
                     auto p = _getPiece(i);
@@ -313,7 +317,7 @@ std::string ChessBoard960::getFenCastleRights() const
                     s += char('A' + castleRights_column_rook_right);
                 }
             }
-            if (castleRights[W] & CastleRight_long) {
+            if ((castleRights[W] & CastleRight_long) && hasColumn(castleRights_column_rook_left)) {
                 auto outer = true;
                 for (auto i = kingPos - 1; i >= 56; i--) {
                     auto p = _getPiece(i);
@@ -332,7 +336,7 @@ std::string ChessBoard960::getFenCastleRights() const
         }
         if (castleRights[B]) {
             int kingPos = findKing(banksia::Side::black);
-            if (castleRights[B] & CastleRight_short) {
+            if ((castleRights[B] & CastleRight_short) && hasColumn(castleRights_column_rook_right)) {
                 auto outer = true;
                 for (auto i = 7; i > kingPos; --i) {
                     auto p = _getPiece(i);
@@ -348,7 +352,7 @@ std::string ChessBoard960::getFenCastleRights() const
                     s += char('a' + castleRights_column_rook_right);
                 }
             }
-            if (castleRights[B] & CastleRight_long) {
+            if ((castleRights[B] & CastleRight_long) && hasColumn(castleRights_column_rook_left)) {
                 auto outer = true;
                 for (auto i = kingPos - 1; i >= 0; i--) {
                     auto p = _getPiece(i);
@@ -365,11 +369,9 @@ std::string ChessBoard960::getFenCastleRights() const
                 }
             }
         }
-    } else {
-        s = "-";
     }
 
-    return s;
+    return s.empty() ? "-" : s;
 }
 
 

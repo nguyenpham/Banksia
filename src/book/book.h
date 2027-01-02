@@ -45,16 +45,16 @@ namespace banksia {
     class BookMove
     {
     public:
-        int bookIdNumber, recordId;
-        u64 key[2];
-        bool active, flipped;
+        int bookIdNumber = 0, recordId = 0;
+        u64 key[2] = { 0, 0 };
+        bool active = false, flipped = false;
         std::string comment;
         Hist hist;
 
         /// for online
 
         /// for obs
-        int win, draw, loss;
+        int win = 0, draw = 0, loss = 0;
         std::string epdString;
     };
 

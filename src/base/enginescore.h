@@ -204,8 +204,10 @@ namespace banksia {
 
 
     public:
-        int from, dest;
-        int promotion;
+        /// no move until one is set: a default-constructed move was garbage that isValid() could take for a move
+        /// (undefined behaviour sanitizer, Banksia GUI, 2027-01-02)
+        int from = -1, dest = -1;
+        int promotion = EMPTY;
     };
 
     class MoveFull : public Move
@@ -276,7 +278,7 @@ namespace banksia {
     public:
         MoveFull move;
         std::string sanString, sanIncheckSym;
-        bool sanAmbiguous, sanSameCol, sanSamRow;
+        bool sanAmbiguous = false, sanSameCol = false, sanSamRow = false;
     };
 
 
@@ -424,9 +426,9 @@ namespace banksia {
         Piece cap;
         /// castled must start at 0. The xiangqi board has no castling and never assigns it
         int enpassant = -1, status = 0, castled = 0;
-        int8_t castleRights[2];
-        u64 hashKey;
-        int quietCnt, flag, plyCounter = -1;
+        int8_t castleRights[2] = { 0, 0 };
+        u64 hashKey = 0;
+        int quietCnt = 0, flag = 0, plyCounter = -1;
         std::string comment;
         std::string fenString;
 

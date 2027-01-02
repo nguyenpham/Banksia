@@ -2881,7 +2881,7 @@ bool ChessBoard::pieceList_make(const Hist& hist)
                 auto rookPos = hist.move.from + (hist.move.from < hist.move.dest ? 3 : -4);
                 auto newRookPos = (hist.move.from + hist.move.dest) / 2;
 
-                for (auto v = pieceListStartIdxByType[ROOKSTD];; v++) {
+                for (auto v = pieceListStartIdxByType[ROOKSTD]; v < 16; v++) {
                     assert(v >= 0 && v < 16);
                     if (pieceList[sd][v] == rookPos) {
                         pieceList[sd][v] = newRookPos;
@@ -2923,7 +2923,7 @@ bool ChessBoard::pieceList_takeback(const Hist& hist)
                     /// board takeback already, Rook in the original position
                     assert(pieces[rdest].isEmpty() && pieces[rfrom].type == ROOKSTD
                            && static_cast<int>(pieces[rfrom].side) == sd);
-                    for (auto h = pieceListStartIdxByType[ROOKSTD];; h++) {
+                    for (auto h = pieceListStartIdxByType[ROOKSTD]; h < 16; h++) {
                         assert(h >= 0 && h < 16);
 
                         if (pieceList[sd][h] == rdest) {
@@ -2934,13 +2934,17 @@ bool ChessBoard::pieceList_takeback(const Hist& hist)
                 }
             } else {
                 pieceList[sd][t] = -1;
-                for (auto t2 = pieceListStartIdxByType[PAWNSTD];; t2++) {
-                    assert(t2 < 16);
-                    if (pieceList[sd][t2] < 0) {
-                        pieceList[sd][t2] = hist.move.from;
-                        break;
-                    }
+                /// No slot of a pawn may be free, in a legal game too: both queens were taken, the promoted one last, and the take-backs
+                /// put it in the queen's slot and the first queen in the pawn's (1. b4 Nf6 2. b5 Ne4 3. b6 Nc3 4. bxa7 d5 5. axb8=Q Nxd1
+                /// 6. Qxc8 Qxc8). The loop had no end but an assertion: a release build wrote past the list, into the other side's and
+                /// beyond. The board is taken back already, the captured piece too: make the list anew (2027-01-02)
+                auto t2 = pieceListStartIdxByType[PAWNSTD];
+                while (t2 < 16 && pieceList[sd][t2] >= 0) t2++;
+                if (t2 >= 16) {
+                    pieceList_setupAll();
+                    return true;
                 }
+                pieceList[sd][t2] = hist.move.from;
             }
             break;
         }
@@ -2981,8 +2985,10 @@ bool ChessBoard::pieceList_takeback(const Hist& hist)
         }
     }
 
-    assert(false);
-    return false;
+    /// No slot for the captured piece: one of another type, put back earlier, has the last of the pawns' slots though its own is
+    /// free by now. Left out, the piece was on the board and not in the list. The board is right: make the list anew (2027-01-02)
+    pieceList_setupAll();
+    return true;
 }
 
 bool ChessBoard::pieceList_isDraw(const int* pieceList) const

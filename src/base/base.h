@@ -291,7 +291,8 @@ namespace banksia {
 
         bool _isPiece(int pos, int type, Side side) const
         {
-            assert(isPositionValid(pos));
+            /// castling rights of a damaged or half edited position ask for squares that do not exist: no piece there
+            if (!isPositionValid(pos)) return false;
             auto p = pieces[size_t(pos)];
             return p.type == type && p.side == side;
         }
